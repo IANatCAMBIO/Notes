@@ -153,7 +153,7 @@ init_with_library:(NotesLibrary *)lib
     [self build_content];
     [self follow_calendar_switch];
     win.contentMinSize = [self content_min_size];
-    shared_ui_use_ui_font(win.contentView);      /* the sidebar keeps its own size */
+    shared_ui_use_ui_font(win.contentView);      /* the tables' cells set their own fonts */
     [self update_location];
     __weak NotesLibraryWindow *ws = self;
     on_apple_notes_observe_progress(^{ [ws update_busy]; });

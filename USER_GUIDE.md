@@ -48,8 +48,9 @@ tags Tasks uses (one set in the shared file).
   of its own.
 - The sidebar lists **All Notes**, **Pinned Notes**, **Action Items**,
   then every tag a note carries (with counts when Settings ▸ Appearance
-  shows them), and the **Trash**. Drop notes on a tag to give them the
-  tag, on the Trash to trash them.
+  shows them, and a small ⭑ at the right of a favorite tag), and the
+  **Trash**. Drop notes on a tag to give them the tag, on the Trash to
+  trash them.
 - Right-click a tag, **Edit Tag…**: an emoji (a click in the slot opens
   the emoji picker; Tasks shows the emoji too) and whether it is a
   **favorite** — a button in the **Favorites bar** across the top of the

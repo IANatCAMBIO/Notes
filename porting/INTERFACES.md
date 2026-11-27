@@ -631,9 +631,11 @@ its inputs as locals, and never reads `self.…` off the main thread.
   Build a window, then call `shared_ui_use_ui_font` on its content; table cells
   use `on_ui_label_cell`.  The status bars are `shared_look_status_font`
   (11 pt, the Files and Tasks apps' status size, labels from
-  `shared_ui_status_label`, centred on their capitals); only the sidebar
-  (the system font) and a
-  note's own text in the editor keep other sizes.  The status bar's
+  `shared_ui_status_label`, centred on their capitals).  The sidebar's
+  rows set their own fonts (11 pt names, a small bold Tags header, as
+  Tasks' sidebar); the list's titles are the system font at its default
+  size over an 11 pt tag line (`on_look_tag_line_font`); a note's own
+  text in the editor keeps its size.  The status bar's
   location text is centred and an event message fades after
   `on_look_status_hold`, as in Tasks.
 - **Activation**: a row or card that stands for a note opens it on

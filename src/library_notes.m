@@ -1726,7 +1726,8 @@ numberOfRowsInTableView:(NSTableView *)table
 }
 
 /*
- * title_cell: — the list's Title cell: the title and, in Comfortable
+ * title_cell: — the list's Title cell: the title in the system font (its
+ * default size, above the apps' 11 pt UI text) and, in Comfortable
  * density, the title (bold when that setting is on, "Untitled" when
  * empty) over its tags, each with its emoji, smaller
  * (on_look_tag_line_font) and dimmed.
@@ -1770,8 +1771,8 @@ title_cell:(NotesNoteRecord *)r
     BOOL comfy = self.lib.app->comfortable_list;
     cell.textField.stringValue = r.title.length ? r.title : comfy ? @"Untitled" : @"";
     cell.textField.font = comfy && self.lib.app->bold_list_titles
-                        ? [NSFont boldSystemFontOfSize:shared_look_ui_font]
-                        : [NSFont systemFontOfSize:shared_look_ui_font];
+                        ? [NSFont boldSystemFontOfSize:NSFont.systemFontSize]
+                        : [NSFont systemFontOfSize:NSFont.systemFontSize];
     tags.stringValue = r.tag_line;
     tags.hidden      = !(comfy && r.tag_line.length);
     return cell;

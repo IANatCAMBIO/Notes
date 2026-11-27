@@ -4,8 +4,9 @@
  * An NSTableView over a flat list of SidebarItem objects, laid out and
  * formatted as Tasks' sidebar: All Notes and Pinned Notes, Action Items,
  * the Tags header (a group row) followed by one row per tag the notes
- * carry (its emoji, its name, and its count at the right when counts are
- * shown), and the Trash.  Only the Tags header cannot be selected.
+ * carry (its emoji, its name, its count at the right when counts are
+ * shown, and a star past the count when it is a favorite), and the Trash.
+ * Only the Tags header cannot be selected.
  *
  * Selecting a row writes lib's selection and refreshes the notes pane
  * (which also updates the status bar).  A right click shows the row's
@@ -38,7 +39,8 @@
 
 /*
  * SidebarItem — one row of the sidebar: its kind and id (the identity that
- * survives a rebuild), the text it shows, its bare name and its count.
+ * survives a rebuild), the text it shows, its bare name, its count and
+ * whether it is a favorite tag.
  */
 @interface SidebarItem : NSObject
 @property (nonatomic, assign) on_sb_kind_t kind;
@@ -46,21 +48,27 @@
 @property (nonatomic, copy)   NSString    *display;   /* shown in the table   */
 @property (nonatomic, copy)   NSString    *raw_name;  /* bare name            */
 @property (nonatomic, assign) gint         count;     /* shown at the right; -1 = none */
+@property (nonatomic, assign) BOOL         favorite;  /* a tag in the Favorites bar: a star */
 @end
 
 @implementation SidebarItem
 @end
 
-/* The count label's identifier in a cell, and the gap before it. */
-static NSString * const count_id  = @"sidebar.count";
-static const CGFloat    count_gap = 4.0;
+/* The count and star labels' identifiers in a cell, the star's glyph, and
+ * the gap between text, count and star. */
+static NSString * const count_id   = @"sidebar.count";
+static NSString * const star_id    = @"sidebar.star";
+static NSString * const star_glyph = @"\u2b51";   /* ⭑, as Tasks' sidebar; hidden when not a favorite */
+static const CGFloat    count_gap  = 4.0;
 
-/* What VoiceOver reads for a row: its bare name and, when shown, its count
- * — one item, not the emoji, the name and the count apart. */
+/* What VoiceOver reads for a row: its bare name, when shown its count, and
+ * "favorite" for a favorite tag — one item, not the emoji, the name, the
+ * count and the star apart. */
 static NSString *
 row_speech(SidebarItem *it)
 {
-    return it.count >= 0 ? [NSString stringWithFormat:@"%@, %d", it.raw_name, it.count] : it.raw_name;
+    NSString *name = it.count >= 0 ? [NSString stringWithFormat:@"%@, %d", it.raw_name, it.count] : it.raw_name;
+    return it.favorite ? [name stringByAppendingString:@", favorite"] : name;
 }
 
 /*
@@ -72,6 +80,17 @@ static NSFont *
 count_font(void)
 {
     return [NSFont monospacedDigitSystemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightRegular];
+}
+
+/*
+ * star_font — the favorite star's font: small, as Tasks draws it.
+ *
+ * Output: the font.
+ */
+static NSFont *
+star_font(void)
+{
+    return [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
 }
 
 /*
@@ -100,7 +119,7 @@ item_new(on_sb_kind_t kind, gint64 ident, NSString *display, NSString *raw)
 /*
  * row_font — a row's font, as Tasks' sidebar sets it: the Tags header in
  * the small bold system font, every other row (the views and the tags) in
- * the regular system font.
+ * the apps' 11 pt UI size (shared_look_ui_font).
  *
  * Inputs:
  *   kind — the row's kind
@@ -111,7 +130,7 @@ static NSFont *
 row_font(on_sb_kind_t kind)
 {
     return kind == on_sb_tags_header ? [NSFont boldSystemFontOfSize:NSFont.smallSystemFontSize]
-                                     : [NSFont systemFontOfSize:NSFont.systemFontSize];
+                                     : [NSFont systemFontOfSize:shared_look_ui_font];
 }
 
 /*
@@ -131,7 +150,7 @@ fixed_item(on_sb_kind_t kind)
 
 /*
  * tag_item — a tag's row: its emoji before its name (two spaces apart, as
- * Tasks shows it).
+ * Tasks shows it), starred when it is a favorite in Notes.
  *
  * Inputs:
  *   t — the tag
@@ -141,7 +160,9 @@ fixed_item(on_sb_kind_t kind)
 static SidebarItem *
 tag_item(const OnTag *t)
 {
-    return item_new(on_sb_tag, t->id, shared_ui_tag_label(@(t->emoji), @(t->name)), @(t->name));
+    SidebarItem *it = item_new(on_sb_tag, t->id, shared_ui_tag_label(@(t->emoji), @(t->name)), @(t->name));
+    it.favorite = t->favorite;
+    return it;
 }
 
 /* ── The table ───────────────────────────────────────────────────────────── */
@@ -438,6 +459,7 @@ fit:(BOOL)force
         if (it.count >= 0)
             text += count_gap + [[NSString stringWithFormat:@"%d", it.count]
                                     sizeWithAttributes:@{ NSFontAttributeName: count_font() }].width;
+        text += count_gap + [star_glyph sizeWithAttributes:@{ NSFontAttributeName: star_font() }].width;
         want = MAX(want, NSMinX(cell) + shared_look_sidebar_text_pad + shared_look_sidebar_count_pad + ceil(text));
     }
     NSScrollView *scroll = self.table.enclosingScrollView;
@@ -544,9 +566,11 @@ tableView:(NSTableView *)table isGroupRow:(NSInteger)row
 /*
  * tableView:viewForTableColumn:row: — a row's cell, formatted as Tasks'
  * sidebar formats its rows (row_font; the Tags header grey);
- * while counts are shown, the count at the row's right in a small grey
- * label with even-width digits, as Tasks shows its tags' counts.  To
- * VoiceOver the cell is one static text, row_speech, not two labels.
+ * while counts are shown, the count in a small grey label with even-width
+ * digits, as Tasks shows its tags' counts, and at the row's right a star
+ * for a favorite tag.  The star keeps its place when hidden, so the counts
+ * of favorite and other rows line up.  To VoiceOver the cell is one static
+ * text, row_speech, not three labels.
  *
  * Inputs:
  *   table  — the table
@@ -581,17 +605,30 @@ tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(N
         [count setContentCompressionResistancePriority:NSLayoutPriorityRequired
                                         forOrientation:NSLayoutConstraintOrientationHorizontal];
         [cell addSubview:count];
+        NSTextField *star = [NSTextField labelWithString:star_glyph];
+        star.identifier = star_id;
+        star.font       = star_font();
+        star.textColor  = NSColor.secondaryLabelColor;
+        star.accessibilityElement = NO;
+        star.translatesAutoresizingMaskIntoConstraints = NO;
+        [star setContentCompressionResistancePriority:NSLayoutPriorityRequired
+                                       forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [cell addSubview:star];
         [NSLayoutConstraint activateConstraints:@[
             [label.leadingAnchor  constraintEqualToAnchor:cell.leadingAnchor constant:shared_look_sidebar_text_pad],
             [label.trailingAnchor constraintLessThanOrEqualToAnchor:count.leadingAnchor constant:-count_gap],
             [label.centerYAnchor  constraintEqualToAnchor:cell.centerYAnchor],
-            [count.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-shared_look_sidebar_count_pad],
+            [count.trailingAnchor constraintEqualToAnchor:star.leadingAnchor constant:-count_gap],
             [count.centerYAnchor  constraintEqualToAnchor:cell.centerYAnchor],
+            [star.trailingAnchor  constraintEqualToAnchor:cell.trailingAnchor constant:-shared_look_sidebar_count_pad],
+            [star.centerYAnchor   constraintEqualToAnchor:cell.centerYAnchor],
         ]];
     }
     for (NSView *v in cell.subviews) {
         if ([v.identifier isEqualToString:count_id])
             ((NSTextField *)v).stringValue = it.count >= 0 ? [NSString stringWithFormat:@"%d", it.count] : @"";
+        if ([v.identifier isEqualToString:star_id])
+            v.hidden = !it.favorite;
     }
     cell.textField.stringValue = it.display;
     cell.textField.font      = row_font(it.kind);

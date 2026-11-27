@@ -2685,8 +2685,34 @@ test_sidebar(NotesLibrary *lib)
     check([crate_count.stringValue isEqualToString:@"1"] && crate_count.alignment == NSTextAlignmentRight &&
           [crate_count.textColor isEqual:NSColor.secondaryLabelColor] &&
           NSMaxX(crate_count.frame) > NSMaxX(crate_cell.textField.frame) &&
-          ![crate_cell.textField.stringValue containsString:@"("],
-          "with counts on, a tag's count is a grey number at the row's right, as in Tasks");
+          ![crate_cell.textField.stringValue containsString:@"("] &&
+          crate_cell.textField.font.pointSize == shared_look_ui_font,
+          "with counts on, a tag's count is a grey number at the row's right, as in Tasks; the name is 11 pt");
+
+    /* A favorite tag: a small star past the count, hidden (its place kept)
+     * on the other rows; VoiceOver reads "favorite".                       */
+    NSTextField *crate_star = nil;
+    for (NSView *v in crate_cell.subviews)
+        if ([v.identifier isEqualToString:@"sidebar.star"]) crate_star = (NSTextField *)v;
+    check(crate_star != nil && crate_star.hidden && [crate_star.stringValue isEqualToString:@"\u2b51"] &&
+          ![crate_cell.accessibilityValue containsString:@"favorite"],
+          "a tag that is not a favorite has its star hidden");
+    on_db_tag_set_favorite(app.db, crate_tag, TRUE);
+    on_library_refresh_all(lib);
+    pump(0.1);
+    crate_cell = [sidebar_table viewAtColumn:0 row:sidebar_row(sidebar_table, @"Crate") makeIfNecessary:YES];
+    crate_star = nil;
+    for (NSView *v in crate_cell.subviews) {
+        if ([v.identifier isEqualToString:@"sidebar.count"]) crate_count = (NSTextField *)v;
+        if ([v.identifier isEqualToString:@"sidebar.star"])  crate_star  = (NSTextField *)v;
+    }
+    [crate_cell layoutSubtreeIfNeeded];
+    check(crate_star != nil && !crate_star.hidden && crate_star.font.pointSize == NSFont.smallSystemFontSize &&
+          NSMinX([crate_star alignmentRectForFrame:crate_star.frame]) >
+              NSMaxX([crate_count alignmentRectForFrame:crate_count.frame]) &&
+          [crate_cell.accessibilityValue isEqualToString:@"Crate, 1, favorite"],
+          "a favorite tag shows a small star at the right of its row, past the count, and VoiceOver reads favorite");
+    on_db_tag_set_favorite(app.db, crate_tag, FALSE);
     app.sidebar_counts = counts_were;
     on_library_refresh_all(lib);
     pump(0.1);
@@ -3268,9 +3294,9 @@ test_notes_pane(NotesLibrary *lib)
     NSTextField *tag_label = label_with_text(title_cell, @"🧪  Pane");
     check(table.rowHeight == on_look_row_comfortable_h && tag_label != nil &&
           tag_label.font.pointSize == on_look_tag_line_font &&
-          label_with_text(title_cell, @"alpha").font.pointSize == shared_look_ui_font &&
+          label_with_text(title_cell, @"alpha").font.pointSize == NSFont.systemFontSize &&
           label_with_text(title_cell, @"the preview line") == nil,
-          "Comfortable rows show the note's tags with their emojis under the 11 pt title, 9 pt and dimmed");
+          "Comfortable rows show the note's tags with their emojis under the system-font title, 11 pt and dimmed");
     on_db_tag_set_emoji(app.db, pane_id, "");
     app.comfortable_list = FALSE;
     on_library_refresh_all(lib);

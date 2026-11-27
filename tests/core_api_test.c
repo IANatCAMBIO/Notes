@@ -245,7 +245,8 @@ add_tags(OnDocument *doc, const char *const *names)
 }
 
 /*
- * save_with_tags — THE save plus the tag links the editor writes after it.
+ * save_with_tags — the tag links, then THE save: the editor's order, so a
+ * new '!' line's task takes the note's tags.
  *
  * Inputs:
  *   db   — the database
@@ -257,8 +258,8 @@ add_tags(OnDocument *doc, const char *const *names)
 static gboolean
 save_with_tags(OnDatabase *db, gint64 note, OnDocument *doc)
 {
-    return on_note_document_save(db, note, doc, TRUE, NULL) &&
-           on_note_document_save_tags(db, note, doc);
+    return on_note_document_save_tags(db, note, doc) &&
+           on_note_document_save(db, note, doc, TRUE, NULL);
 }
 
 /*

@@ -158,11 +158,11 @@ gboolean on_note_document_save_tags(OnDatabase *db, gint64 id,
  * on_note_new_from_text() — a new note holding plain text: its tag line,
  * then one PARA block per line (on_document_from_text), the first its
  * title, every '!' line an action item, `tag` a #tag on the tag line —
- * created and written
- * through THE save, in ONE write transaction (the caller's, when one is
- * open): a failed save leaves no note behind.  What New Note, the
- * development seeder and the tests build their notes with (it was the
- * command-line tool's `note new`).
+ * created and written through THE save, its tag links first (so the task
+ * of every '!' line carries the note's tags, `tag` among them), in ONE
+ * write transaction (the caller's, when one is open): a failed save
+ * leaves no note behind.  What New Note and the tests build their notes
+ * with (it was the command-line tool's `note new`).
  *   db   — open database.
  *   tag  — a tag (any name) put on the tag line as a #tag
  *          (on_document_tag_word, on_document_append_tag), or NULL.
@@ -174,9 +174,10 @@ gint64 on_note_new_from_text(OnDatabase *db, const gchar *tag,
 
 /* ---------------------------------------------------------------------------
  * on_note_new_from_document() — on_note_new_from_text for a document the
- * caller built (its first block the title, no tag line yet): the tag line
- * and `tag` are added, and the note is created and saved the same way, in
- * ONE write transaction (the caller's, when one is open).
+ * caller built (its first block the title; a tag line, with #tags on it,
+ * or none yet): a missing tag line and `tag` are added, and the note is
+ * created and saved the same way, in ONE write transaction (the caller's,
+ * when one is open).  What the development seeder builds its notes with.
  *   db  — open database.
  *   tag — a tag put on the tag line, or NULL.
  *   doc — the content; TAKEN (released with the transaction).

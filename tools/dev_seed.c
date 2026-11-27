@@ -13,7 +13,7 @@
  * — open, two done, overdue, due today, due later, undated — in notes of
  * several tags.  Due dates are relative to today, so the Action Items view
  * always shows each case.  Everything goes through the same calls the app
- * makes: on_note_new_from_text / on_note_document_save, the tag links,
+ * makes: on_note_new_from_document (THE save, the tag links first),
  * on_action_edit_set_done, the tag, pin and trash calls.
  *
  *   dev_seed check                 exit 0 when no app holds the data
@@ -178,8 +178,10 @@ seed_rich(OnDatabase *db, gint64 note_id, GBytes *image)
     add_text(doc, ON_BLOCK_BULLET, "! but a bullet starting with ! is not one", 0);
     add_text(doc, ON_BLOCK_PARA, "", 0);
 
-    gboolean ok = on_note_document_save(db, note_id, doc, TRUE, NULL) &&
-                  on_note_document_save_tags(db, note_id, doc);
+    /* Tags first, as the editor's save does: the new lines' tasks take
+     * the inline #tag with the rest.                                      */
+    gboolean ok = on_note_document_save_tags(db, note_id, doc) &&
+                  on_note_document_save(db, note_id, doc, TRUE, NULL);
     on_document_free(doc);
     return ok;
 }
@@ -206,10 +208,11 @@ day(int offset, char out[static 11])
 }
 
 /*
- * note — a new note from text, its folder tags and #tags written on its
- * bottom line (as Notes writes a tag given from outside the text:
- * on_document_tag_word, on_document_append_tag), optionally with images
- * appended, saved through THE save with its tag links.
+ * note — a new note from text, its folder tags and #tags on its tag line
+ * (as Notes writes a tag given from outside the text: on_document_tag_word,
+ * on_document_append_tag), optionally with images appended, created
+ * through on_note_new_from_document — tags linked before the push, so the
+ * task of every '!' line carries the note's tags, as in the app.
  *
  * Inputs:
  *   db      — the database
@@ -224,12 +227,8 @@ static gint64
 note(OnDatabase *db, const char *const *folders, const char *text,
      const char *const *tags, GBytes *const *images)
 {
-    gint64      id  = on_note_new_from_text(db, NULL, text);
-    OnDocument *doc = id != 0 ? on_note_document_load(db, id) : NULL;
-    if (doc == NULL) {
-        fprintf(stderr, "dev_seed: could not create a note\n");
-        return 0;
-    }
+    OnDocument *doc = on_document_from_text(text);
+    on_document_add_tag_line(doc);
     for (const char *const *f = folders; f != NULL && *f != NULL; f++) {
         gchar *word = on_document_tag_word(*f);
         on_document_append_tag(doc, word);
@@ -242,13 +241,11 @@ note(OnDatabase *db, const char *const *folders, const char *text,
         on_document_insert_block(doc, on_document_n_blocks(doc),
                                  on_block_new_image(*i, 0));
     }
-    gboolean ok = on_note_document_save(db, id, doc, TRUE, NULL) &&
-                  on_note_document_save_tags(db, id, doc);
-    on_document_free(doc);
-    if (!ok) {
-        fprintf(stderr, "dev_seed: could not save note %" G_GINT64_FORMAT "\n", id);
+    gint64 id = on_note_new_from_document(db, NULL, doc);
+    if (id == 0) {
+        fprintf(stderr, "dev_seed: could not create a note\n");
     }
-    return ok ? id : 0;
+    return id;
 }
 
 /*

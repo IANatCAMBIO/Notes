@@ -1096,11 +1096,94 @@ tag_link(OnDatabase *db, gint64 note_id, const gchar *name)
     return id;
 }
 
+/* ---------------------------------------------------------------------------
+ * note_tag_ids() — the ids of the tags a note carries (note_tags, either
+ * source).
+ * Returns a new GArray of gint64; g_array_unref() it.
+ * ------------------------------------------------------------------------- */
+static GArray *
+note_tag_ids(OnDatabase *db, gint64 note_id)
+{
+    GArray       *out  = g_array_new(FALSE, FALSE, sizeof(gint64));
+    sqlite3_stmt *stmt = prepare(db, "SELECT tag_id FROM note_tags WHERE note_id = ?");
+    if (stmt == NULL)
+        return out;
+    sqlite3_bind_int64(stmt, 1, note_id);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        gint64 id = sqlite3_column_int64(stmt, 0);
+        g_array_append_val(out, id);
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+/* ---------------------------------------------------------------------------
+ * ids_have() — is `id` among `ids` (a GArray of gint64)?
+ * ------------------------------------------------------------------------- */
+static gboolean
+ids_have(const GArray *ids, gint64 id)
+{
+    for (guint i = 0; i < ids->len; i++)
+        if (g_array_index(ids, gint64, i) == id)
+            return TRUE;
+    return FALSE;
+}
+
+/* ---------------------------------------------------------------------------
+ * tasks_follow_tags() — the note's live tasks take every tag the note's set
+ * gained since `before` and let go of every tag it lost: a task inherits
+ * its note's tags and keeps inheriting them.  A tag set on a task in Tasks
+ * alone is in neither difference, so it stays; a tombstoned task carries
+ * no tags (the schema), so only live tasks are written.  Inside the
+ * caller's transaction.
+ *   note_id — the note.
+ *   before  — note_tag_ids() taken before the note's tags changed.
+ * Returns TRUE on success.
+ * ------------------------------------------------------------------------- */
+static gboolean
+tasks_follow_tags(OnDatabase *db, gint64 note_id, const GArray *before)
+{
+    GArray  *after = note_tag_ids(db, note_id);
+    gboolean ok    = TRUE;               /* the outcome                     */
+    for (guint i = 0; ok && i < after->len; i++) {
+        gint64 id = g_array_index(after, gint64, i);
+        if (ids_have(before, id))
+            continue;
+        sqlite3_stmt *stmt = cached_prepare(db,
+            "INSERT OR IGNORE INTO task_tags (task_id, tag_id)"
+            " SELECT nt.task_id, ?1 FROM note_task nt JOIN tasks t ON t.id = nt.task_id"
+            " WHERE nt.note_id = ?2 AND t.deleted = 0");
+        ok = stmt != NULL;
+        if (ok) {
+            sqlite3_bind_int64(stmt, 1, id);
+            sqlite3_bind_int64(stmt, 2, note_id);
+            ok = cached_stmt_done(db, stmt);
+        }
+    }
+    for (guint i = 0; ok && i < before->len; i++) {
+        gint64 id = g_array_index(before, gint64, i);
+        if (ids_have(after, id))
+            continue;
+        sqlite3_stmt *stmt = cached_prepare(db,
+            "DELETE FROM task_tags WHERE tag_id = ?1"
+            " AND task_id IN (SELECT task_id FROM note_task WHERE note_id = ?2)");
+        ok = stmt != NULL;
+        if (ok) {
+            sqlite3_bind_int64(stmt, 1, id);
+            sqlite3_bind_int64(stmt, 2, note_id);
+            ok = cached_stmt_done(db, stmt);
+        }
+    }
+    g_array_unref(after);
+    return ok;
+}
+
 /*
  * on_db_note_set_text_tags — see db.h.  The new set is linked first, then
  * every text link of the note that is not in it lets go: a row the field
  * also has keeps it (in_text cleared), the rest go (and their tag with
- * them, when nothing else carries it: the schema's trigger).
+ * them, when nothing else carries it: the schema's trigger).  Last, the
+ * note's tasks follow the change (tasks_follow_tags).
  */
 gboolean
 on_db_note_set_text_tags(OnDatabase *db, gint64 note_id, GList *tag_names)
@@ -1109,8 +1192,9 @@ on_db_note_set_text_tags(OnDatabase *db, gint64 note_id, GList *tag_names)
     if (!txn_begin(db, &own))
         return FALSE;
 
-    GString *keep = g_string_new("");    /* the kept ids, "1,5,9"           */
-    gboolean ok   = TRUE;                /* overall success flag            */
+    GArray  *before = note_tag_ids(db, note_id);   /* the set as it was    */
+    GString *keep   = g_string_new("");  /* the kept ids, "1,5,9"           */
+    gboolean ok     = TRUE;              /* overall success flag            */
     for (GList *l = tag_names; ok && l != NULL; l = l->next) {
         gint64 id = tag_link(db, note_id, l->data);
         ok = id != 0;
@@ -1126,7 +1210,10 @@ on_db_note_set_text_tags(OnDatabase *db, gint64 note_id, GList *tag_names)
         ok = exec_simple(db, sql);
         g_free(sql);
     }
+    if (ok)
+        ok = tasks_follow_tags(db, note_id, before);
     g_string_free(keep, TRUE);
+    g_array_unref(before);
     return txn_end(db, own, ok);
 }
 
@@ -1338,10 +1425,11 @@ task_revive(OnDatabase *db, gint64 task_id)
  * other column at the schema's default; then its note_task link, the
  * seen_* baseline set to the line's values, which tags it "Action Items"
  * (the schema's note_task_action_tag trigger); last, the task takes the
- * note's tags as they are now.  The task's notes start as the line's
- * context (the lines before it and the line itself).  Both are one-time
- * copies: a later change to the note's tags or lines leaves the task's
- * alone.
+ * note's tags as they are now — and keeps following them: a tag the note
+ * gains or loses later moves on its tasks too (on_db_note_set_text_tags).
+ * The task's notes start as the line's context (the lines before it and
+ * the line itself), a one-time copy: a later change to the note's lines
+ * leaves them alone.
  * Returns TRUE on success.
  * ------------------------------------------------------------------------- */
 static gboolean

@@ -166,6 +166,27 @@ uid_sql(OnDatabase *db, gint64 uid, const char *sql, gint64 *value)
 }
 
 /*
+ * task_tag_count — how many task_tags rows of an item's task name a tag.
+ *
+ * Inputs:
+ *   db   — a connection
+ *   uid  — the item
+ *   name — the tag's name
+ *
+ * Output: 1 when the task carries the tag, 0 when not, -1 when it has no task.
+ */
+static gint64
+task_tag_count(OnDatabase *db, gint64 uid, const char *name)
+{
+    gchar *sql = g_strdup_printf("SELECT COUNT(*) FROM task_tags tt JOIN tags g ON g.id = tt.tag_id"
+                                 " WHERE tt.task_id = ?1 AND g.name = '%s'", name);
+    gint64 n = -1;
+    uid_sql(db, uid, sql, &n);
+    g_free(sql);
+    return n;
+}
+
+/*
  * exec_uid — run one statement with the item's task id bound as ?1 (an
  * outside write, in a test).
  *
@@ -255,6 +276,61 @@ test_push_new(OnDatabase *db)
 }
 
 /*
+ * test_push_tags — a new task takes the note's tags as they are when it is
+ * made, beside the action tag, whichever way the line arrives: a note born
+ * with a tag and a '!' line (on_note_new_from_text with its `tag`), and a
+ * line typed later into a note tagged since (tags written first, as the
+ * editor's save does).  Then the tasks follow the note's tags: one the note
+ * drops leaves every task of the note, one it gains reaches them all, and a
+ * tag set in Tasks alone stays where it was set.
+ *
+ * Inputs:
+ *   db — the database
+ */
+static void
+test_push_tags(OnDatabase *db)
+{
+    gint64 note = on_note_new_from_text(db, "Work", "Tagged\n! Send the quote");
+    gint64 uid  = nth_uid(db, note, 0);
+    GList *tags = on_db_note_tags(db, note);
+    check(uid != 0 && g_list_length(tags) == 1 && strcmp(((OnTag *)tags->data)->name, "Work") == 0,
+          "push tags: a note born with a tag has it, and its line a uid");
+    on_db_tag_list_free(tags);
+    check(task_tag_count(db, uid, SHARED_DB_ACTION_LIST_NAME) == 1 && task_tag_count(db, uid, "Work") == 1,
+          "push tags: its task carries the action tag and the note's tag");
+
+    OnDocument *doc   = on_note_document_load(db, note);
+    const char *typed = "! Book the follow-up";
+    OnPos       at    = { text_line(2), -1, 0 };
+    check(doc != NULL && on_document_append_tag(doc, "Acme") &&
+          on_note_document_save_tags(db, note, doc) &&
+          on_document_insert_block(doc, text_line(2), on_block_new_text(ON_BLOCK_PARA)) &&
+          on_document_insert_text(doc, at, typed, strlen(typed), 0) &&
+          on_note_document_save(db, note, doc, TRUE, NULL),
+          "push tags: a second tag, then a second line, are saved");
+    uid = nth_uid(db, note, 1);
+    check(uid != 0 && task_tag_count(db, uid, SHARED_DB_ACTION_LIST_NAME) == 1 &&
+          task_tag_count(db, uid, "Work") == 1 && task_tag_count(db, uid, "Acme") == 1,
+          "push tags: the later line's task carries both tags of the note");
+
+    gint64 first = nth_uid(db, note, 0);
+    exec_sql(db, "INSERT INTO tags (name) VALUES ('Private')");
+    exec_uid(db, first, "INSERT INTO task_tags (task_id, tag_id)"
+                        " SELECT ?1, id FROM tags WHERE name = 'Private'");
+    check(on_document_remove_tag(doc, "Work") && on_document_append_tag(doc, "Later") &&
+          on_note_document_save_tags(db, note, doc),
+          "push tags: the note drops Work and gains Later");
+    check(task_tag_count(db, first, "Work") == 0 && task_tag_count(db, uid, "Work") == 0 &&
+          task_tag_count(db, first, "Later") == 1 && task_tag_count(db, uid, "Later") == 1 &&
+          task_tag_count(db, first, "Acme") == 1 && task_tag_count(db, uid, "Acme") == 1 &&
+          task_tag_count(db, first, SHARED_DB_ACTION_LIST_NAME) == 1,
+          "push tags: every task of the note follows its tags, the action tag kept");
+    check(task_tag_count(db, first, "Private") == 1 && task_tag_count(db, uid, "Private") == 0,
+          "push tags: a tag set in Tasks alone stays, on that task alone");
+    on_note_document_release(db, doc);
+}
+
+/*
  * test_push_context — a new task's notes are the line's context: the four
  * lines before it and the line itself; fewer near the top of the note.  A
  * one-time copy: editing the note afterwards leaves the task's notes alone.
@@ -299,11 +375,11 @@ test_push_held(OnDatabase *db)
     OnDocument *doc  = on_note_document_load(db, note);
     check(note > 0 && doc != NULL, "held: a note with no action line");
     const char *typed = "! also, do a bunch of chores";
-    OnPos       at    = { 2, -1, 0 };
-    check(on_document_insert_block(doc, 2, on_block_new_text(ON_BLOCK_PARA)) &&
+    OnPos       at    = { text_line(2), -1, 0 };
+    check(on_document_insert_block(doc, text_line(2), on_block_new_text(ON_BLOCK_PARA)) &&
           on_document_insert_text(doc, at, typed, strlen(typed), 0),
-          "held: the action line is typed");
-    check(on_note_document_save_holding(db, note, doc, TRUE, 2, NULL),
+          "held: the action line is typed after the last");
+    check(on_note_document_save_holding(db, note, doc, TRUE, text_line(2), NULL),
           "held: a save with the caret on the line");
     gint64 uid = nth_uid(db, note, 0);
     check(uid != 0 && task_int(db, uid, "status") == -1,
@@ -363,7 +439,8 @@ test_push_fields(OnDatabase *db, OnDatabase *other)
     edit_note(db, note, 0, NULL, 0, NULL);
     check(task_int(db, uid, "status") == SHARED_DB_TASK_STATUS_IN_PROGRESS, "fields: un-striking a DONE task makes it In Progress");
 
-    /* Retagged in Tasks: Notes never writes a task's tags again.          */
+    /* Retagged in Tasks: a push never touches a task's tags (only the
+     * note's tag set moving does, test_push_tags).                        */
     exec_sql(other, "INSERT INTO tags (name) VALUES ('Work')");
     exec_uid(other, uid, "INSERT INTO task_tags (task_id, tag_id)"
                          " SELECT ?1, id FROM tags WHERE name = 'Work'");
@@ -1330,6 +1407,7 @@ main(void)
     OnDatabase *other = on_db_open(NULL, NULL);
     check(db != NULL && other != NULL, "two connections to the scratch file");
     test_push_new(db);
+    test_push_tags(db);
     test_push_context(db);
     test_push_held(db);
     test_push_fields(db, other);

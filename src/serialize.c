@@ -208,8 +208,10 @@ on_note_document_save_holding(OnDatabase *db, gint64 id, OnDocument *doc,
         OnActionItem *it = g_new0(OnActionItem, 1);
         guint block = g_array_index(blocks, guint, i);
         on_document_block_action(doc, block, &it->text, &it->due, &it->done);
-        it->context = on_document_plain_range(
-            doc, block > ON_ACTION_CONTEXT_BEFORE ? block - ON_ACTION_CONTEXT_BEFORE : 0, block);
+        guint first = on_document_title_block(doc);  /* never the tag line */
+        if (block > first + ON_ACTION_CONTEXT_BEFORE)
+            first = block - ON_ACTION_CONTEXT_BEFORE;
+        it->context = on_document_plain_range(doc, first, block);
         it->held    = block == hold_block;
         it->uid     = b->action_uid;
         it->ord     = (gint)i;
@@ -326,9 +328,10 @@ on_note_new_from_document(OnDatabase *db, const gchar *tag, OnDocument *doc)
     if (word != NULL)
         on_document_append_tag(doc, word);
     g_free(word);
+    /* Tags first: the task of every '!' line takes the note's tags.      */
     gboolean    ok   = id != 0 &&
-                      on_note_document_save(db, id, doc, TRUE, NULL) &&
-                      on_note_document_save_tags(db, id, doc);
+                      on_note_document_save_tags(db, id, doc) &&
+                      on_note_document_save(db, id, doc, TRUE, NULL);
     on_note_document_release(db, doc);
     return on_db_txn_end(db, own, ok) ? id : 0;
 }

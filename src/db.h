@@ -34,6 +34,9 @@
  * of outside changes).  Notes writes only title/status/due/completed_at/
  * updated_at/deleted of a task — and parent_id, position when it creates
  * one (the schema tags it "Action Items") — never the Tasks-only columns.
+ * A task's tags are its note's: copied when the task is made, and moved
+ * with the note's tag set after (on_db_note_set_text_tags); a tag Tasks
+ * sets on a task by itself is left alone.
  * The action_items view is what every listing reads.
  *
  * TAGS, not folders, organise the notes: all notes live in one store.  A
@@ -164,8 +167,9 @@ typedef enum {
  *             Allocated once from action_uid_seq when a line is first
  *             saved, never reused once retired.
  *   context — the note's lines up to and including the item's own (the
- *             ON_ACTION_CONTEXT_BEFORE before it, as plain text, one per
- *             line) that become the task's notes when the task is created;
+ *             ON_ACTION_CONTEXT_BEFORE before it, never the tag line, as
+ *             plain text, one per line) that become the task's notes when
+ *             the task is created;
  *             set only on the items a save hands in, NULL from the
  *             listings (owned).
  *   held    — the user is still writing this line (the caret is on it):
@@ -402,8 +406,10 @@ GList *on_db_note_tags(OnDatabase *db, gint64 note_id);
  * gchar*" names, without '#'; an existing tag of a name in any case is
  * used, a missing one made): a tag the text no longer has keeps its row
  * while the old Tags field has it and goes otherwise.  The field is not
- * touched.  Runs in the caller's transaction when one is open.  Returns
- * TRUE on success.                                                          */
+ * touched.  The note's live tasks follow: each gains the tags the note's
+ * set gained and loses the ones it lost (a tag set in Tasks alone stays).
+ * Runs in the caller's transaction when one is open.  Returns TRUE on
+ * success.                                                                  */
 gboolean on_db_note_set_text_tags(OnDatabase *db, gint64 note_id,
                                   GList *tag_names);
 

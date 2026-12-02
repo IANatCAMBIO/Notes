@@ -249,7 +249,7 @@ test_push_new(OnDatabase *db)
           task_int(db, uid, "completed_at") == 0,
           "push: a new open line is a New task with its due date");
     check(task_int(db, uid, "due_time") == SHARED_DB_TASK_DUE_TIME_DEFAULT &&
-          task_int(db, uid, "recur_time") == SHARED_DB_TASK_RECUR_TIME_DEFAULT &&
+          task_int(db, uid, "recur_interval") == 0 &&
           task_int(db, uid, "scheduled_duration") == SHARED_DB_TASK_SCHEDULED_DURATION_DEFAULT &&
           task_int(db, uid, "priority") == 0 && task_int(db, uid, "parent_id") <= 0,
           "push: every other column is the shared schema's default (due_time 17:00)");

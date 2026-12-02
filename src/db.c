@@ -414,6 +414,39 @@ on_db_notes_delete(OnDatabase *db, const gint64 *ids, gsize n)
 #define FILE_CHUNK (1024 * 1024)
 
 /*
+ * note_file_new_row — a new note_file row of `size` zero bytes, to be
+ * filled through SQLite's incremental blob I/O.
+ *
+ * Inputs:
+ *   note_id — the note that will own it
+ *   name    — the name to keep, UTF-8, no path, not blank
+ *   size    — the bytes the row will hold
+ *
+ * Output: the new row's id, or 0 when it could not be written (logged).
+ */
+static gint64
+note_file_new_row(OnDatabase *db, gint64 note_id, const gchar *name,
+                  gint64 size)
+{
+    sqlite3_stmt *stmt = cached_prepare(db,
+        "INSERT INTO note_file (note_id, name, size, data) "
+        "VALUES (?, ?, ?, zeroblob(?))");
+    if (stmt == NULL)
+        return 0;
+    gint64 id = 0;                       /* the new row                     */
+    sqlite3_bind_int64(stmt, 1, note_id);
+    sqlite3_bind_text(stmt, 2, name, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 3, size);
+    sqlite3_bind_int64(stmt, 4, size);
+    if (sqlite3_step(stmt) == SQLITE_DONE)
+        id = sqlite3_last_insert_rowid(db->handle);
+    else
+        g_warning("db: note_file add: %s", sqlite3_errmsg(db->handle));
+    sqlite3_reset(stmt);
+    return id;
+}
+
+/*
  * on_db_note_file_add — see db.h.
  */
 gint64
@@ -434,23 +467,8 @@ on_db_note_file_add(OnDatabase *db, gint64 note_id, const gchar *path,
         close(fd);
         return 0;
     }
-    gint64 id = 0;                       /* the new row                     */
-    gboolean ok = FALSE;
-    sqlite3_stmt *stmt = cached_prepare(db,
-        "INSERT INTO note_file (note_id, name, size, data) "
-        "VALUES (?, ?, ?, zeroblob(?))");
-    if (stmt != NULL) {
-        sqlite3_bind_int64(stmt, 1, note_id);
-        sqlite3_bind_text(stmt, 2, name, -1, SQLITE_STATIC);
-        sqlite3_bind_int64(stmt, 3, st.st_size);
-        sqlite3_bind_int64(stmt, 4, st.st_size);
-        ok = sqlite3_step(stmt) == SQLITE_DONE;
-        if (ok)
-            id = sqlite3_last_insert_rowid(db->handle);
-        else
-            g_warning("db: note_file add: %s", sqlite3_errmsg(db->handle));
-        sqlite3_reset(stmt);
-    }
+    gint64 id = note_file_new_row(db, note_id, name, st.st_size);
+    gboolean ok = id != 0;
     sqlite3_blob *blob = NULL;
     if (ok && st.st_size > 0)
         ok = sqlite3_blob_open(db->handle, "main", "note_file", "data", id, 1,
@@ -467,6 +485,52 @@ on_db_note_file_add(OnDatabase *db, gint64 note_id, const gchar *path,
         sqlite3_blob_close(blob);
     close(fd);
     return txn_end(db, own, ok) && ok ? id : 0;
+}
+
+/*
+ * on_db_note_file_add_bytes — see db.h.
+ */
+gint64
+on_db_note_file_add_bytes(OnDatabase *db, gint64 note_id, const gchar *name,
+                          const guint8 *bytes, gsize n)
+{
+    if (n > ON_FILE_MAX_BYTES)
+        return 0;
+    gboolean own;                        /* this call's transaction?        */
+    if (!txn_begin(db, &own))
+        return 0;
+    gint64 id = note_file_new_row(db, note_id, name, (gint64)n);
+    gboolean ok = id != 0;
+    sqlite3_blob *blob = NULL;
+    if (ok && n > 0) {
+        ok = sqlite3_blob_open(db->handle, "main", "note_file", "data", id, 1,
+                               &blob) == SQLITE_OK &&
+             sqlite3_blob_write(blob, bytes, (int)n, 0) == SQLITE_OK;
+        if (blob != NULL)
+            sqlite3_blob_close(blob);
+    }
+    return txn_end(db, own, ok) && ok ? id : 0;
+}
+
+/*
+ * on_db_note_file_bytes — see db.h.
+ */
+GBytes *
+on_db_note_file_bytes(OnDatabase *db, gint64 id)
+{
+    sqlite3_stmt *stmt = cached_prepare(db,
+        "SELECT data FROM note_file WHERE id = ?");
+    if (stmt == NULL)
+        return NULL;
+    sqlite3_bind_int64(stmt, 1, id);
+    GBytes *out = NULL;                  /* the row's bytes                 */
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        const void *data = sqlite3_column_blob(stmt, 0);
+        int         n    = sqlite3_column_bytes(stmt, 0);
+        out = g_bytes_new(data, (gsize)n);
+    }
+    sqlite3_reset(stmt);
+    return out;
 }
 
 /*
@@ -2079,6 +2143,24 @@ GArray *
 on_db_note_ids_with_files(OnDatabase *db)
 {
     return run_id_query(prepare(db, "SELECT DISTINCT note_id FROM note_file"));
+}
+
+/*
+ * on_db_notes_before_version — see db.h.  The version is the blob's
+ * little-endian u32 after the magic: below 256 its low byte alone, which
+ * substr() of a BLOB yields as a one-byte blob, compared byte-wise.
+ */
+GArray *
+on_db_notes_before_version(OnDatabase *db, guint32 version)
+{
+    guint8 low = (guint8)MIN(version, 255u);  /* the version's low byte  */
+    sqlite3_stmt *stmt = prepare(db,
+        "SELECT id FROM notes WHERE content IS NOT NULL"
+        " AND length(content) >= 8 AND substr(content, 5, 1) < ?"
+        " ORDER BY id");
+    if (stmt != NULL)
+        sqlite3_bind_blob(stmt, 1, &low, 1, SQLITE_TRANSIENT);
+    return run_id_query(stmt);
 }
 
 /*

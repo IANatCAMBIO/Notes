@@ -10,14 +10,20 @@
  * BNBF layout (all integers little-endian):
  *
  *   [4 bytes]  magic "BNBF"
- *   [u32]      format version (8; no other is read)
+ *   [u32]      format version (9 is written; 8 is still read, see below)
  *   ...records...
  *   [u8 0x00]  end marker
  *
  * Record types:
  *   [u8 0x01]  TEXT  : [u32 flags] [u32 byte_len] [byte_len UTF-8 bytes]
- *   [u8 0x02]  IMAGE : [u32 display_width]
- *                      [u32 png_len] [png_len bytes of PNG data]
+ *   [u8 0x02]  IMAGE : [i64 id] [u32 display_width]
+ *                      a picture: the id of the note_file row that holds
+ *                      its PNG bytes (0 only in a fragment on the
+ *                      pasteboard: an image not stored yet) and how wide
+ *                      the user chose to show it (0 = default thumbnail
+ *                      sizing).  In a VERSION 8 blob the record is
+ *                      [u32 display_width] [u32 png_len] [png_len bytes]
+ *                      instead: the bytes inline.
  *   [u8 0x03]  TABLE : [u32 tflags]                   (bit 0 = header row)
  *                      [u32 rows] [u32 cols]
  *                      rows*cols x ([u32 len] [len UTF-8 bytes]) row-major
@@ -36,9 +42,15 @@
  *                      like an inline image: several in a row sit side by
  *                      side.
  *
- * IMAGE records always hold the image at its ORIGINAL resolution; the
- * display_width field records how wide the user chose to show it in the
- * editor (0 = default thumbnail sizing).
+ * IMAGES AND FILES live in the database, not in the blob (since version
+ * 9): a picture's PNG, at its ORIGINAL resolution, and an attached file's
+ * bytes are each a note_file row of the note, and the blob names the row.
+ * So a note's content stays small whatever it shows, reading its text
+ * never drags pixels through memory, and a row goes when nothing names it
+ * (on_note_files_sweep).  A version 8 blob — every note stored before
+ * this — still carries its pictures inline; the reader accepts it so that
+ * Notes can move each such note once at launch (on_note_images_to_files),
+ * and so that a blob a build before this one wrote still opens.
  *
  * A TEXT record holds one "run": a maximal span of characters that all
  * share the same formatting flags.  Formatting is a bitmask (ON_FMT_*) so
@@ -146,18 +158,20 @@ void on_table_free(OnTable *table);
  * the caller decide (the deserializer reports, the extractor stops quietly).
  * ------------------------------------------------------------------------- */
 
-/* The format version the writer emits and the reader accepts (8: every
- * stored note has been moved to it; earlier ones are no longer read).     */
-#define ON_BNBF_VERSION 8u
+/* The format version the writer emits (9).  The reader accepts it and
+ * ON_BNBF_VERSION_INLINE_IMAGES (8), the last version whose IMAGE records
+ * hold the picture's bytes; nothing older is read.                        */
+#define ON_BNBF_VERSION 9u
+#define ON_BNBF_VERSION_INLINE_IMAGES 8u
 
 /* Record type bytes.                                                      */
 #define ON_REC_END   0x00            /* end of document                     */
 #define ON_REC_TEXT  0x01            /* formatted text run                  */
-#define ON_REC_IMAGE 0x02            /* inline PNG image                    */
+#define ON_REC_IMAGE 0x02            /* a picture: its note_file row        */
 #define ON_REC_TABLE 0x03            /* embedded table of text cells        */
 #define ON_REC_CHECK 0x04            /* task-list checkbox                  */
 #define ON_REC_ACTION 0x05           /* action line identity (uid)          */
-#define ON_REC_FILE  0x06            /* an attached file: name + bytes      */
+#define ON_REC_FILE  0x06            /* an attached file: its row + name    */
 
 typedef struct {
     const guint8 *data;              /* the blob                            */
@@ -169,19 +183,22 @@ typedef struct {
 } OnBnbfReader;
 
 /* One record, as handed to the caller.  Only the fields belonging to
- * `type` are meaningful; `text` and `png` point INTO the blob.            */
+ * `type` are meaningful; `text`, `name` and `png` point INTO the blob.    */
 typedef struct {
     guint8        type;              /* ON_REC_TEXT / IMAGE / TABLE / CHECK
                                         / ACTION / FILE                     */
     guint32       flags;             /* TEXT: ON_FMT_* bits of the run      */
     const gchar  *text;              /* TEXT: run bytes (NOT terminated)    */
     guint32       n_text;
-    const guint8 *png;               /* IMAGE: encoded bytes                */
+    const guint8 *png;               /* IMAGE in a version 8 blob: the
+                                        encoded bytes; NULL in version 9    */
     guint32       n_png;
-    guint32       display_width;     /* IMAGE: stored display width (v2+)   */
+    guint32       display_width;     /* IMAGE: stored display width         */
     gboolean      checked;           /* CHECK: the box's state              */
     gint64        uid;               /* ACTION: the line's item uid (> 0)   */
-    gint64        file_id;           /* FILE: its note_file row (> 0)       */
+    gint64        file_id;           /* IMAGE (version 9): its note_file
+                                        row, 0 = not stored yet; FILE: its
+                                        note_file row (> 0)                 */
     const gchar  *name;              /* FILE: the file's name (NOT
                                         terminated)                         */
     guint32       n_name;
@@ -221,9 +238,9 @@ void on_bnbf_writer_init(OnBnbfWriter *w);
 void on_bnbf_write_text(OnBnbfWriter *w, guint32 flags, const gchar *text,
                         gsize n);
 
-/* on_bnbf_write_image() — an IMAGE record: the encoded bytes VERBATIM.    */
-void on_bnbf_write_image(OnBnbfWriter *w, guint32 display_width,
-                         const guint8 *png, gsize n_png);
+/* on_bnbf_write_image() — an IMAGE record: the note_file row holding the
+ * picture (`id`, 0 for one not stored yet) and its display width.         */
+void on_bnbf_write_image(OnBnbfWriter *w, gint64 id, guint32 display_width);
 
 /* on_bnbf_write_file() — a FILE record: the note_file row's id (positive)
  * and the file's name.                                                    */

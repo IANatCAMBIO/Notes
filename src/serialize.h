@@ -62,15 +62,17 @@ gchar *on_note_text_cached(OnDatabase *db, gint64 id);
 
 /* ---------------------------------------------------------------------------
  * on_note_document_load() — note `id`'s stored content as an OnDocument
- * (document.h): the block model, no image decoded, its tag line at
- * block 0 (an empty one for a note with no content yet,
+ * (document.h): the block model, every image's PNG bytes read from its
+ * note_file row (on_document_fetch_images) but no image decoded, its tag
+ * line at block 0 (an empty one for a note with no content yet,
  * on_document_add_tag_line).  A note with no content is an empty
  * document.  THE preamble of every consumer: the
  * editor, the exporter, the headless action rewrites, the grid
  * thumbnail.  Returns the document (on_document_free()
- * it), or NULL when the note does not exist, the read failed, or its blob
- * is malformed or from a newer format — never an empty document in its
- * place, which a save would write over the note.
+ * it), or NULL when the note does not exist, the read failed, its blob
+ * is malformed or from a newer format, or an image's row is gone — never
+ * an empty or lesser document in its place, which a save would write over
+ * the note.
  * ------------------------------------------------------------------------- */
 OnDocument *on_note_document_load(OnDatabase *db, gint64 id);
 
@@ -102,12 +104,14 @@ OnDocument *on_note_document_load(OnDatabase *db, gint64 id);
  * on_document_free.
  *   changed — optional; receives whether any task row was written (the
  *             library's full refresh hangs on it).
- * The note's attached files are settled in the same transaction: every
- * note_file row of the note that `doc` no longer names — in its blocks, or
- * in the undo/redo history that could bring a block back — is deleted
- * (on_db_note_files_keep).  A host that has just emptied the history
- * (on_document_clear_undo) therefore frees the files of deleted blocks
- * with its next save.
+ * The note's rows are settled in the same transaction: first every
+ * image not stored yet gets a note_file row for its bytes
+ * (on_document_store_images — so the blob names a row for every picture),
+ * then every note_file row of the note that `doc` no longer names — in
+ * its blocks, or in the undo/redo history that could bring a block back —
+ * is deleted (on_db_note_files_keep).  A host that has just emptied the
+ * history (on_document_clear_undo) therefore frees the files and pictures
+ * of deleted blocks with its next save.
  * Returns TRUE on success.
  * ------------------------------------------------------------------------- */
 gboolean on_note_document_save(OnDatabase *db, gint64 id, OnDocument *doc,
@@ -130,14 +134,27 @@ gboolean on_note_document_save_holding(OnDatabase *db, gint64 id, OnDocument *do
 
 /* ---------------------------------------------------------------------------
  * on_note_files_sweep() — delete the note_file rows that a note's STORED
- * content does not name: the safety net behind the saves, for the files an
- * editor discarded or a crash left (run at launch, and when an editor
- * closes without saving).  A note whose content cannot be read is skipped,
- * never swept.
- *   note_id — the note to sweep, or 0 for every note that owns a file.
+ * content does not name (no FILE or IMAGE record): the safety net behind
+ * the saves, for the files and pictures an editor discarded or a crash
+ * left (run at launch, and when an editor closes without saving).  A note
+ * whose content cannot be read is skipped, never swept.
+ *   note_id — the note to sweep, or 0 for every note that owns a row.
  * Returns TRUE when every note it looked at was settled.
  * ------------------------------------------------------------------------- */
 gboolean on_note_files_sweep(OnDatabase *db, gint64 note_id);
+
+/* ---------------------------------------------------------------------------
+ * on_note_images_to_files() — every note stored with its pictures inline
+ * (a blob below BNBF version 9, on_db_notes_before_version) is loaded and
+ * saved again: each picture's bytes go into a note_file row of the note
+ * and the blob, now version 9, names the row; updated_at is kept.  One
+ * transaction per note, so a note that fails stays as it was (readable
+ * still) and is tried again next time.  Run once at launch, before the
+ * sweep (on_app_start_services); nothing to do once every note is moved.
+ *   db — the database, no transaction open.
+ * Returns how many notes were moved (failures are logged and skipped).
+ * ------------------------------------------------------------------------- */
+gint on_note_images_to_files(OnDatabase *db);
 
 /* ---------------------------------------------------------------------------
  * on_note_document_save_tags() — rewrite note `id`'s TEXT tags from the
@@ -282,18 +299,22 @@ gint on_note_document_reconcile(OnDatabase *db, gint64 id, OnDocument *doc,
 gint on_note_count_images(const guint8 *data, gsize len);
 
 /* ---------------------------------------------------------------------------
- * on_note_image_nth_png() — the ENCODED bytes of one embedded image, taken
- * verbatim out of the blob, addressed by its position among the blob's
- * IMAGE records (the same 0-based ordinal on_note_count_images() counts, and
- * the order the editor's image anchors appear in); every other payload is
- * walked past.  A thumbnail decodes it capped (on_ui_thumbnail); a caller
- * that only wants to WRITE the image out uses the bytes as they are.
+ * on_note_image_nth_png() — the ENCODED bytes of one of a note's images,
+ * addressed by its position among the blob's IMAGE records (the same
+ * 0-based ordinal on_note_count_images() counts, and the order the
+ * editor's image anchors appear in); every other record is walked past.
+ * The bytes come from the note_file row the record names (a version 8
+ * blob still carries them itself).  A thumbnail decodes them capped
+ * (on_ui_thumbnail); a caller that only wants to WRITE the image out uses
+ * them as they are.
+ *   db   — the database the rows are in.
  *   data — BNBF bytes (NULL yields NULL).
  *   len  — length of `data`.
  *   ord  — 0-based image ordinal within the note.
- * Returns a new GBytes holding a copy of the payload (g_bytes_unref() it),
- * or NULL when the note has no such image.
+ * Returns a new GBytes holding the bytes (g_bytes_unref() it), or NULL
+ * when the note has no such image or its row is gone.
  * ------------------------------------------------------------------------- */
-GBytes *on_note_image_nth_png(const guint8 *data, gsize len, gint ord);
+GBytes *on_note_image_nth_png(OnDatabase *db, const guint8 *data, gsize len,
+                              gint ord);
 
 #endif /* BLUE_SERIALIZE_H */

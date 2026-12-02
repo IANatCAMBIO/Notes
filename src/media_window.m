@@ -296,7 +296,7 @@ image_at:(NSInteger)idx box:(NSSize)box
     guint8         *blob = NULL;
     gsize           len  = 0;
     if (!on_db_note_load(self.lib.app->db, c.note_id, &blob, &len)) return nil;
-    GBytes *png = blob ? on_note_image_nth_png(blob, len, c.ord) : NULL;
+    GBytes *png = blob ? on_note_image_nth_png(self.lib.app->db, blob, len, c.ord) : NULL;
     g_free(blob);
     if (png == NULL) return nil;
     gsize         n;
@@ -349,7 +349,7 @@ start_scan
                         truncated = YES;
                         break;
                     }
-                    GBytes *png = on_note_image_nth_png(blob, len, ord);
+                    GBytes *png = on_note_image_nth_png(db, blob, len, ord);
                     if (png == NULL) continue;
                     gsize         pn;
                     const guint8 *pb    = g_bytes_get_data(png, &pn);

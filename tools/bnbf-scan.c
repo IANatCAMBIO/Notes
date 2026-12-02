@@ -65,8 +65,12 @@ rec_dump(const guint8 *data, gsize len, gsize mark)
             break;
         }
         case ON_REC_IMAGE:
-            printf("%s %6" G_GSIZE_FORMAT "  IMAGE w=%u %u bytes\n", flag,
-                   at, rec.display_width, rec.n_png);
+            if (rec.png != NULL)
+                printf("%s %6" G_GSIZE_FORMAT "  IMAGE w=%u %u bytes inline\n",
+                       flag, at, rec.display_width, rec.n_png);
+            else
+                printf("%s %6" G_GSIZE_FORMAT "  IMAGE w=%u row %" G_GINT64_FORMAT
+                       "\n", flag, at, rec.display_width, rec.file_id);
             break;
         case ON_REC_CHECK:
             printf("%s %6" G_GSIZE_FORMAT "  CHECK %d\n", flag, at,
@@ -113,8 +117,9 @@ blocks_dump(const OnDocument *d)
         const OnBlock *b = on_document_block(d, i);
         printf("  %4u %-6s", i, KIND_NAMES[b->kind]);
         if (b->kind == ON_BLOCK_IMAGE) {
-            printf(" w=%u %" G_GSIZE_FORMAT " bytes", b->display_width,
-                   g_bytes_get_size(b->png));
+            printf(" w=%u row %" G_GINT64_FORMAT " %" G_GSIZE_FORMAT " bytes",
+                   b->display_width, b->file_id,
+                   b->png != NULL ? g_bytes_get_size(b->png) : (gsize)0);
         } else if (b->kind == ON_BLOCK_TABLE) {
             printf(" %dx%d%s", b->rows, b->cols, b->header ? " header" : "");
         } else {
@@ -139,7 +144,7 @@ report_add(OnDocLoadReport *sum, const OnDocLoadReport *r)
     ADD(number_renumbered); ADD(styled_prefix); ADD(check_no_space);
     ADD(check_no_tag); ADD(check_no_box); ADD(split_check);
     ADD(split_table); ADD(image_inline); ADD(run_split); ADD(cr_newlines);
-    ADD(old_version); ADD(action_dup); ADD(action_stray); ADD(bad_utf8);
+    ADD(action_dup); ADD(action_stray); ADD(stray_tag_line); ADD(bad_utf8);
 #undef ADD
 }
 
@@ -277,7 +282,7 @@ main(int argc, char **argv)
             SAY(number_renumbered); SAY(styled_prefix); SAY(check_no_space);
             SAY(check_no_tag); SAY(check_no_box); SAY(split_check);
             SAY(split_table); SAY(run_split); SAY(cr_newlines);
-            SAY(old_version); SAY(action_dup); SAY(action_stray); SAY(bad_utf8);
+            SAY(action_dup); SAY(action_stray); SAY(stray_tag_line); SAY(bad_utf8);
 #undef SAY
             printf("\n");
         } else {
@@ -304,14 +309,14 @@ main(int argc, char **argv)
            "  mixed_para %u  unknown_flags %u  bullet_no_prefix %u\n"
            "  number_renumbered %u  styled_prefix %u  check_no_space %u\n"
            "  check_no_tag %u  check_no_box %u  split_check %u\n"
-           "  split_table %u  run_split %u  cr_newlines %u  old_version %u"
-           "  action_dup %u  action_stray %u  bad_utf8 %u"
+           "  split_table %u  run_split %u  cr_newlines %u"
+           "  action_dup %u  action_stray %u  stray_tag_line %u  bad_utf8 %u"
            "  (image_inline %u, exact)\n",
            sum.mixed_para, sum.unknown_flags, sum.bullet_no_prefix,
            sum.number_renumbered, sum.styled_prefix, sum.check_no_space,
            sum.check_no_tag, sum.check_no_box, sum.split_check,
            sum.split_table, sum.run_split, sum.cr_newlines,
-           sum.old_version, sum.action_dup, sum.action_stray,
+           sum.action_dup, sum.action_stray, sum.stray_tag_line,
            sum.bad_utf8, sum.image_inline);
     printf("shape:\n"
            "  notes with images %u, inline images %u, tables %u, checks %u,"

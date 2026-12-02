@@ -209,7 +209,8 @@ on_bnbf_open(OnBnbfReader *r, const guint8 *data, gsize len)
         return FALSE;
     }
     if (!get_u32(data, len, &r->pos, &r->version) ||
-        r->version != ON_BNBF_VERSION) {
+        (r->version != ON_BNBF_VERSION &&
+         r->version != ON_BNBF_VERSION_INLINE_IMAGES)) {
         r->error = "unsupported BNBF version";
         return FALSE;
     }
@@ -242,14 +243,30 @@ on_bnbf_next(OnBnbfReader *r, OnBnbfRecord *rec)
         return TRUE;
 
     case ON_REC_IMAGE:
-        if (!get_u32(r->data, r->len, &r->pos, &rec->display_width) ||
-            !get_u32(r->data, r->len, &r->pos, &rec->n_png) ||
-            r->pos + rec->n_png > r->len) {
-            r->error = "truncated IMAGE record";
-            return FALSE;
+        if (r->version == ON_BNBF_VERSION_INLINE_IMAGES) {
+            if (!get_u32(r->data, r->len, &r->pos, &rec->display_width) ||
+                !get_u32(r->data, r->len, &r->pos, &rec->n_png) ||
+                r->pos + rec->n_png > r->len) {
+                r->error = "truncated IMAGE record";
+                return FALSE;
+            }
+            rec->png = r->data + r->pos;
+            r->pos += rec->n_png;
+            return TRUE;
         }
-        rec->png = r->data + r->pos;
-        r->pos += rec->n_png;
+        {
+            guint64 id;              /* the stored row id                   */
+            if (!get_u64(r->data, r->len, &r->pos, &id) ||
+                !get_u32(r->data, r->len, &r->pos, &rec->display_width)) {
+                r->error = "truncated IMAGE record";
+                return FALSE;
+            }
+            if (id > (guint64)G_MAXINT64) {
+                r->error = "bad IMAGE record";
+                return FALSE;
+            }
+            rec->file_id = (gint64)id;
+        }
         return TRUE;
 
     case ON_REC_FILE:
@@ -367,13 +384,11 @@ on_bnbf_write_text(OnBnbfWriter *w, guint32 flags, const gchar *text,
 }
 
 void
-on_bnbf_write_image(OnBnbfWriter *w, guint32 display_width,
-                    const guint8 *png, gsize n_png)
+on_bnbf_write_image(OnBnbfWriter *w, gint64 id, guint32 display_width)
 {
     put_rec(w, ON_REC_IMAGE);
+    put_u64(w->out, (guint64)id);
     put_u32(w->out, display_width);
-    put_u32(w->out, (guint32)n_png);
-    g_byte_array_append(w->out, png, (guint)n_png);
 }
 
 void

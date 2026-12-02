@@ -122,7 +122,8 @@ void
 on_app_start_services(OnApp *app)
 {
     on_app_status(app, "DB at %s loaded", app->db->path);
-    on_note_files_sweep(app->db, 0); /* no editor is open yet: free the files
+    on_note_images_to_files(app->db); /* notes from before version 9, once */
+    on_note_files_sweep(app->db, 0); /* no editor is open yet: free the rows
                                         no note names (left by a crash)    */
     on_action_sync_start(app);
 }

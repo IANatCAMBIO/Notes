@@ -151,18 +151,18 @@ main(void)
     snprintf(path, sizeof path, "%s/missing.png", data_dir);
     check(on_image_file_to_png(path, &n_file) == NULL, "a missing file is refused");
 
-    /* Through a note: the stored bytes come back verbatim, and an ordinal
-     * past the end is none.                                                */
+    /* Through a document: the bytes are carried verbatim, never re-encoded,
+     * and the blob counts the picture (the database keeps the bytes:
+     * core_api_test's image rows).                                         */
     GBytes     *bytes = g_bytes_new(png, n_png);
     OnDocument *doc   = on_document_new();
     on_document_insert_block(doc, 1, on_block_new_image(bytes, 0));
     gsize   blob_len = 0;
     guint8 *blob     = on_document_to_bnbf(doc, &blob_len);
-    check(on_note_count_images(blob, blob_len) == 1, "the blob holds one image");
-    GBytes *stored = on_note_image_nth_png(blob, blob_len, 0);
-    check(stored != NULL && g_bytes_equal(stored, bytes), "stored PNG bytes are verbatim");
-    check(on_note_image_nth_png(blob, blob_len, 1) == NULL, "an ordinal past the end is NULL");
-    g_bytes_unref(stored);
+    check(on_note_count_images(blob, blob_len) == 1, "the blob holds one image record");
+    check(g_bytes_equal(on_document_image_nth(doc, 0, NULL), bytes),
+          "the document carries the PNG bytes verbatim");
+    check(on_document_image_nth(doc, 1, NULL) == NULL, "an ordinal past the end is NULL");
     g_free(blob);
     on_document_free(doc);
     g_bytes_unref(bytes);

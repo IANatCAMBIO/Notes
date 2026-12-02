@@ -66,9 +66,16 @@ typedef enum {
 typedef struct {
     OnObjectKind kind;
     gsize    offset;                 /* byte offset of the U+FFFC            */
-    GBytes  *png;                    /* IMAGE: the stored bytes, verbatim    */
+    GBytes  *png;                    /* IMAGE: the PNG bytes, verbatim —
+                                        never re-encoded.  NULL only in a
+                                        document straight from a version 9
+                                        blob until on_document_fetch_images
+                                        reads them from the row            */
     guint32  display_width;          /* IMAGE: 0 = default thumbnail sizing  */
-    gint64   file_id;                /* FILE: its note_file row, always > 0  */
+    gint64   file_id;                /* the note_file row holding the bytes:
+                                        IMAGE: 0 until a save stores it
+                                        (on_document_store_images); FILE:
+                                        always > 0                           */
     gchar   *file_name;              /* FILE: the name shown under the icon:
                                         no path, valid UTF-8, never empty    */
     gpointer pixels;                 /* a view's decode cache (an image's
@@ -100,8 +107,12 @@ typedef struct {
                                         it like any typed character, so it
                                         is remembered and written back      */
     /* IMAGE */
-    GBytes     *png;                 /* the stored bytes, VERBATIM — never
-                                        re-encoded                           */
+    GBytes     *png;                 /* the PNG bytes, VERBATIM — never
+                                        re-encoded; NULL only until
+                                        on_document_fetch_images (see
+                                        OnInlineObject.png)                  */
+    gint64      file_id;             /* the note_file row holding the bytes,
+                                        0 until a save stores it             */
     guint32     display_width;       /* 0 = default thumbnail sizing         */
     gpointer    pixels;              /* whatever a VIEW decoded from `png`
                                         (a texture), NULL until it needs it;
@@ -193,7 +204,8 @@ void on_text_walk(const OnText *t, const OnTextWalk *walk, gpointer data);
 /* on_block_new_text() — an empty block of a text kind.                    */
 OnBlock *on_block_new_text(OnBlockKind kind);
 
-/* on_block_new_image() — an image block; takes its own reference on png. */
+/* on_block_new_image() — an image block not yet stored (file_id 0);
+ * takes its own reference on png.                                         */
 OnBlock *on_block_new_image(GBytes *png, guint32 display_width);
 
 /* on_block_new_table() — a rows×cols table of empty cells (min 1×1).      */
@@ -478,22 +490,45 @@ guint on_document_undo_depth(const OnDocument *d);
 void on_document_clear_undo(OnDocument *d);
 
 /* ---------------------------------------------------------------------------
- * ATTACHED FILES — which note_file rows a document names.
+ * ATTACHED FILES AND IMAGES — which note_file rows a document names.  A
+ * picture's bytes and an attached file's bytes are each a note_file row of
+ * the note; the document carries the row's id (OnInlineObject.file_id,
+ * OnBlock.file_id).  The model knows nothing of the database: the host
+ * hands it the reads and writes as callbacks.
  *
- * on_document_file_ids() — the id of every attached file in the document,
- * in order; with `with_history`, also the ids of the files the undo and
- * redo history holds (text that was deleted but can come back).  Ids may
- * repeat.  A save keeps exactly these rows: with the history, because an
- * undo must find its file; without it (the history just cleared), the
- * rows the note's content names.  Returns a new GArray of gint64 (free it
- * with g_array_unref).
+ * on_document_file_ids() — the id of every attached file and every STORED
+ * image (file_id > 0) in the document, in order; with `with_history`,
+ * also those the undo and redo history holds (text that was deleted but
+ * can come back).  Ids may repeat.  A save keeps exactly these rows: with
+ * the history, because an undo must find its row; without it (the history
+ * just cleared), the rows the note's content names.  Returns a new GArray
+ * of gint64 (free it with g_array_unref).
+ *
+ * on_document_fetch_images() — give every image whose bytes are not in
+ * memory (a document straight from a version 9 blob) the bytes
+ * `fetch(file_id, data)` returns (a new reference, or NULL when the row is
+ * gone).  Returns FALSE when any image stayed without bytes — such a
+ * document cannot be shown or saved.
+ *
+ * on_document_store_images() — give every image not stored yet
+ * (file_id 0) the row `store(png, data)` makes for its bytes (0 when it
+ * could not).  What a save does before it writes the blob, so a stored
+ * blob never names row 0.  Returns FALSE when any image stayed unstored.
  *
  * on_document_remap_files() — for a DETACHED document (a fragment on its
  * way into a note): give every attached file the id `map(old, data)`
- * returns; a file it maps to 0 is removed from its line.  The undo history
- * is cleared.
+ * returns; a file it maps to 0 is removed from its line.  Every image is
+ * forgotten as stored (file_id 0): its bytes are in memory and the next
+ * save of the receiving note stores them as a row of its own; an image
+ * with no bytes is removed from its line.  The undo history is cleared.
  * ------------------------------------------------------------------------- */
 GArray *on_document_file_ids(const OnDocument *d, gboolean with_history);
+gboolean on_document_fetch_images(OnDocument *d,
+                                  GBytes *(*fetch)(gint64 id, gpointer data),
+                                  gpointer data);
+gboolean on_document_store_images(OnDocument *d,
+                                  gint64 (*store)(GBytes *png, gpointer data),
+                                  gpointer data);
 void on_document_remap_files(OnDocument *d,
                              gint64 (*map)(gint64 id, gpointer data),
                              gpointer data);
@@ -713,8 +748,9 @@ gchar *on_document_plain_range(const OnDocument *d, guint first, guint last);
  * order: the ordinal the media browser addresses images by.              */
 gint on_document_image_count(const OnDocument *d);
 
-/* on_document_image_nth() — the `ord`-th image's bytes (borrowed) and
- * display width, or NULL when there is no such image.                    */
+/* on_document_image_nth() — the `ord`-th image's bytes (borrowed; NULL
+ * until on_document_fetch_images) and display width, or NULL when there
+ * is no such image.                                                      */
 GBytes *on_document_image_nth(const OnDocument *d, gint ord,
                               guint32 *display_width);
 

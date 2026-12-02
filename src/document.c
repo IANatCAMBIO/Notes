@@ -221,15 +221,26 @@ on_text_flags_at(const OnText *t, gsize off)
     return last;
 }
 
-void
-on_text_add_image(OnText *t, gsize off, GBytes *png, guint32 display_width)
+/* text_add_image() — an inline image at `off` from its bytes (a new
+ * reference is taken; may be NULL for one not fetched yet) and the row
+ * holding them (0 for one not stored yet): one of the two is set.          */
+static void
+text_add_image(OnText *t, gsize off, GBytes *png, gint64 file_id,
+               guint32 display_width)
 {
     g_return_if_fail(off + ON_OBJ_CHAR_LEN <= t->text->len);
     g_return_if_fail(memcmp(t->text->str + off, ON_OBJ_CHAR,
                             ON_OBJ_CHAR_LEN) == 0);
     OnInlineObject img = { .kind = ON_OBJECT_IMAGE, .offset = off,
-                           .png = g_bytes_ref(png), .display_width = display_width };
+                           .png = png != NULL ? g_bytes_ref(png) : NULL,
+                           .file_id = file_id, .display_width = display_width };
     text_insert_object(t, img);
+}
+
+void
+on_text_add_image(OnText *t, gsize off, GBytes *png, guint32 display_width)
+{
+    text_add_image(t, off, png, 0, display_width);
 }
 
 void
@@ -314,14 +325,24 @@ on_block_new_text(OnBlockKind kind)
     return b;
 }
 
-OnBlock *
-on_block_new_image(GBytes *png, guint32 display_width)
+/* block_new_image() — an image block from its bytes (a new reference; may
+ * be NULL for one not fetched yet) and the row holding them (0 for one not
+ * stored yet).                                                              */
+static OnBlock *
+block_new_image(GBytes *png, gint64 file_id, guint32 display_width)
 {
     OnBlock *b = g_new0(OnBlock, 1);
     b->kind          = ON_BLOCK_IMAGE;
-    b->png           = g_bytes_ref(png);
+    b->png           = png != NULL ? g_bytes_ref(png) : NULL;
+    b->file_id       = file_id;
     b->display_width = display_width;
     return b;
+}
+
+OnBlock *
+on_block_new_image(GBytes *png, guint32 display_width)
+{
+    return block_new_image(png, 0, display_width);
 }
 
 OnBlock *
@@ -528,8 +549,9 @@ text_check(const OnText *t, gboolean allow_newline, const gchar *where,
             memcmp(t->text->str + img->offset, ON_OBJ_CHAR,
                    ON_OBJ_CHAR_LEN) != 0)
             FAIL("inline object %u has no U+FFFC at its offset", k);
-        if (img->kind == ON_OBJECT_IMAGE && img->png == NULL)
-            FAIL("inline image %u has no bytes", k);
+        if (img->kind == ON_OBJECT_IMAGE && img->png == NULL &&
+            img->file_id <= 0)
+            FAIL("inline image %u has neither bytes nor a row", k);
         if (img->kind == ON_OBJECT_FILE &&
             (img->file_id <= 0 || img->file_name == NULL ||
              img->file_name[0] == '\0'))
@@ -577,9 +599,10 @@ on_document_check(const OnDocument *d, GString *why)
             if (b->text == NULL && why != NULL)
                 g_string_printf(why, "%s: text block without text", where);
         } else if (b->kind == ON_BLOCK_IMAGE) {
-            if (b->png == NULL) {
+            if (b->png == NULL && b->file_id <= 0) {
                 if (why != NULL)
-                    g_string_printf(why, "%s: image without bytes", where);
+                    g_string_printf(why, "%s: image with neither bytes nor "
+                                    "a row", where);
                 ok = FALSE;
             }
         } else {                     /* TABLE                                */
@@ -787,7 +810,8 @@ ensure_text(Loader *L)
         OnBlock *img = L->cur;
         L->cur = on_block_new_text(ON_BLOCK_PARA);
         on_text_append(L->cur->text, ON_OBJ_CHAR, ON_OBJ_CHAR_LEN, 0);
-        on_text_add_image(L->cur->text, 0, img->png, img->display_width);
+        text_add_image(L->cur->text, 0, img->png, img->file_id,
+                       img->display_width);
         on_block_free(img);
         L->rep->image_inline++;
     } else if (L->cur->kind == ON_BLOCK_TABLE) {
@@ -835,26 +859,29 @@ line_end(Loader *L, guint32 flags)
 }
 
 /* image_record() — an IMAGE record: a block of its own on an empty line,
- * inline otherwise.                                                         */
+ * inline otherwise.  A version 9 record names the row holding the bytes
+ * (fetched later, on_document_fetch_images); a version 8 record carries
+ * them.                                                                     */
 static void
 image_record(Loader *L, const OnBnbfRecord *rec)
 {
-    GBytes *png = g_bytes_new(rec->png, rec->n_png);
+    GBytes *png = rec->png != NULL ? g_bytes_new(rec->png, rec->n_png) : NULL;
     if (L->strip_space) {
         L->strip_space = FALSE;
         L->rep->check_no_space++;
     }
     if (L->cur == NULL && !L->from_check) {
-        L->cur = on_block_new_image(png, rec->display_width);
+        L->cur = block_new_image(png, rec->file_id, rec->display_width);
     } else {
         OnBlock *b = ensure_text(L);
         gsize off = b->text->text->len;
         on_text_append(b->text, ON_OBJ_CHAR, ON_OBJ_CHAR_LEN,
                        on_text_flags_at(b->text, off));
-        on_text_add_image(b->text, off, png, rec->display_width);
+        text_add_image(b->text, off, png, rec->file_id, rec->display_width);
         L->rep->image_inline++;
     }
-    g_bytes_unref(png);
+    if (png != NULL)
+        g_bytes_unref(png);
 }
 
 /* file_record() — a FILE record: an object in the line it sits on, like an
@@ -1159,14 +1186,14 @@ sv_text(Saver *S, guint32 flags, const gchar *s, gsize n)
     g_string_append_len(S->pend, s, (gssize)n);
 }
 
-/* sv_image() — an IMAGE record (breaks the pending run).                    */
+/* sv_image() — an IMAGE record (breaks the pending run): the row holding
+ * the picture, 0 for one not stored yet (a save stores every image first,
+ * on_document_store_images; only a pasteboard fragment carries a 0).       */
 static void
-sv_image(Saver *S, GBytes *png, guint32 display_width)
+sv_image(Saver *S, gint64 file_id, guint32 display_width)
 {
     sv_flush(S);
-    gsize n;
-    gconstpointer bytes = g_bytes_get_data(png, &n);
-    on_bnbf_write_image(&S->w, display_width, bytes, n);
+    on_bnbf_write_image(&S->w, file_id, display_width);
 }
 
 /* What sv_runs' walk callbacks write into.                                 */
@@ -1192,7 +1219,7 @@ sv_runs_object(const OnInlineObject *obj, gpointer data)
         on_bnbf_write_file(&S->w, obj->file_id, obj->file_name,
                            strlen(obj->file_name));
     } else {
-        sv_image(S, obj->png, obj->display_width);
+        sv_image(S, obj->file_id, obj->display_width);
     }
 }
 
@@ -1246,7 +1273,7 @@ on_document_to_bnbf(const OnDocument *d, gsize *out_len)
             break;
         }
         case ON_BLOCK_IMAGE:
-            sv_image(&S, b->png, b->display_width);
+            sv_image(&S, b->file_id, b->display_width);
             break;
         case ON_BLOCK_TABLE:
             sv_flush(&S);
@@ -2569,20 +2596,30 @@ on_document_clear_undo(OnDocument *d)
     g_ptr_array_set_size(d->redo_stack, 0);
 }
 
-/* file_ids_of_text() — append the ids of the attached files in a text.     */
+/* file_ids_of_text() — append the rows a text names: its attached files
+ * and its stored inline images.                                             */
 static void
 file_ids_of_text(const OnText *t, GArray *ids)
 {
     for (guint k = 0; t != NULL && k < t->objects->len; k++) {
         const OnInlineObject *obj = &g_array_index(t->objects, OnInlineObject, k);
-        if (obj->kind == ON_OBJECT_FILE)
+        if (obj->file_id > 0)
             g_array_append_val(ids, obj->file_id);
     }
 }
 
-/* file_ids_of_group() — append the ids of the files the ops of one undo
- * group hold: in the text they would insert back, or the block they would
- * insert back.                                                              */
+/* file_ids_of_block() — append the rows a block names: its text's, or the
+ * row of a stored image block.                                              */
+static void
+file_ids_of_block(const OnBlock *b, GArray *ids)
+{
+    if (b->kind == ON_BLOCK_IMAGE && b->file_id > 0)
+        g_array_append_val(ids, b->file_id);
+    file_ids_of_text(b->text, ids);
+}
+
+/* file_ids_of_group() — append the rows the ops of one undo group name: in
+ * the text they would insert back, or the block they would insert back.     */
 static void
 file_ids_of_group(GPtrArray *group, GArray *ids)
 {
@@ -2590,7 +2627,7 @@ file_ids_of_group(GPtrArray *group, GArray *ids)
         const Op *op = g_ptr_array_index(group, i);
         file_ids_of_text(op->frag, ids);
         if (op->block != NULL)
-            file_ids_of_text(op->block->text, ids);
+            file_ids_of_block(op->block, ids);
     }
 }
 
@@ -2599,7 +2636,7 @@ on_document_file_ids(const OnDocument *d, gboolean with_history)
 {
     GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint64));
     for (guint i = 0; i < d->blocks->len; i++)
-        file_ids_of_text(((const OnBlock *)g_ptr_array_index(d->blocks, i))->text, ids);
+        file_ids_of_block(g_ptr_array_index(d->blocks, i), ids);
     if (with_history) {
         for (guint i = 0; i < d->undo_stack->len; i++)
             file_ids_of_group(g_ptr_array_index(d->undo_stack, i), ids);
@@ -2610,22 +2647,74 @@ on_document_file_ids(const OnDocument *d, gboolean with_history)
     return ids;
 }
 
+gboolean
+on_document_fetch_images(OnDocument *d, GBytes *(*fetch)(gint64 id, gpointer data),
+                         gpointer data)
+{
+    gboolean all = TRUE;             /* every image has its bytes           */
+    for (guint i = 0; i < d->blocks->len; i++) {
+        OnBlock *b = g_ptr_array_index(d->blocks, i);
+        if (b->kind == ON_BLOCK_IMAGE && b->png == NULL && b->file_id > 0)
+            b->png = fetch(b->file_id, data);
+        if (b->kind == ON_BLOCK_IMAGE && b->png == NULL)
+            all = FALSE;
+        for (guint k = 0; b->text != NULL && k < b->text->objects->len; k++) {
+            OnInlineObject *obj = &g_array_index(b->text->objects, OnInlineObject, k);
+            if (obj->kind == ON_OBJECT_IMAGE && obj->png == NULL && obj->file_id > 0)
+                obj->png = fetch(obj->file_id, data);
+            if (obj->kind == ON_OBJECT_IMAGE && obj->png == NULL)
+                all = FALSE;
+        }
+    }
+    return all;
+}
+
+gboolean
+on_document_store_images(OnDocument *d, gint64 (*store)(GBytes *png, gpointer data),
+                         gpointer data)
+{
+    gboolean all = TRUE;             /* every image has its row             */
+    for (guint i = 0; i < d->blocks->len; i++) {
+        OnBlock *b = g_ptr_array_index(d->blocks, i);
+        if (b->kind == ON_BLOCK_IMAGE && b->file_id == 0 && b->png != NULL)
+            b->file_id = store(b->png, data);
+        if (b->kind == ON_BLOCK_IMAGE && b->file_id <= 0)
+            all = FALSE;
+        for (guint k = 0; b->text != NULL && k < b->text->objects->len; k++) {
+            OnInlineObject *obj = &g_array_index(b->text->objects, OnInlineObject, k);
+            if (obj->kind == ON_OBJECT_IMAGE && obj->file_id == 0 && obj->png != NULL)
+                obj->file_id = store(obj->png, data);
+            if (obj->kind == ON_OBJECT_IMAGE && obj->file_id <= 0)
+                all = FALSE;
+        }
+    }
+    return all;
+}
+
 void
 on_document_remap_files(OnDocument *d, gint64 (*map)(gint64 id, gpointer data),
                         gpointer data)
 {
     for (guint i = 0; i < d->blocks->len; i++) {
         OnBlock *b = g_ptr_array_index(d->blocks, i);
+        if (b->kind == ON_BLOCK_IMAGE) {
+            b->file_id = 0;          /* its bytes are what it brings        */
+            if (b->png == NULL && on_document_remove_block(d, i))
+                i--;                 /* nothing to bring: gone              */
+            continue;
+        }
         if (b->text == NULL)
             continue;
         for (guint k = b->text->objects->len; k > 0; k--) {
             OnInlineObject *obj = &g_array_index(b->text->objects, OnInlineObject, k - 1);
-            if (obj->kind != ON_OBJECT_FILE)
-                continue;
-            gint64 id = map(obj->file_id, data);
-            if (id > 0) {
+            gint64 id = 0;           /* the row the object has from here on */
+            if (obj->kind == ON_OBJECT_FILE)
+                id = map(obj->file_id, data);
+            else if (obj->png != NULL)
+                obj->file_id = 0;    /* stored anew by the next save        */
+            if (obj->kind == ON_OBJECT_FILE && id > 0) {
                 obj->file_id = id;
-            } else {
+            } else if (obj->kind == ON_OBJECT_FILE || obj->png == NULL) {
                 OnPos at = { i, -1, obj->offset };
                 on_document_delete_text(d, at, ON_OBJ_CHAR_LEN);
             }

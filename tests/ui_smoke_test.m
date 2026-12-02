@@ -1658,11 +1658,12 @@ test_file_attachment(void)
         on_editor_close_notes(&note_id, 1);
     }
     pump(0.2);
-    check(file_rows(note_id) == 3,
-          "closing the editor leaves a row for each tile that is left, and none for the deleted one");
-
     OnDocument *saved = on_note_document_load(app.db, note_id);
     check(saved != NULL && count_tiles(saved) == 3, "attachments round-trip through the blob");
+    check(saved != NULL &&
+          file_rows(note_id) == 3 + (int)count_blocks(saved, ON_BLOCK_IMAGE),
+          "closing the editor leaves a row for each tile and each picture that is left, "
+          "and none for the deleted tile");
     on_document_free(saved);
     on_db_notes_delete(app.db, &note_id, 1);
     check(file_rows(note_id) == 0, "deleting the note deletes the rest");

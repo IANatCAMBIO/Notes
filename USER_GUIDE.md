@@ -77,7 +77,7 @@ tags Tasks uses (one set in the shared file).
 
 ## Working with Tasks (and agents) at the same time
 
-Both apps — and an AI agent using the shared-data skill — may have the
+Both apps — and an AI agent using the cambio_data skill — may have the
 file open at once (SQLite WAL mode). Edits flow both ways:
 
 - **What makes a line an action item** is a `!` that begins a word. It may
@@ -202,7 +202,9 @@ as the task's notes, so the task keeps its context. The task is made
 once you have finished writing the line — when the caret leaves it, you
 stop typing for 5 seconds, or you close the note — not on the first
 keystroke. Changing the note's
-tags or lines later does not change the task's.
+tags or lines later does not change the task's. Pictures and attached
+files are rows of the same file, each owned by the note that shows it
+and deleted with the line that showed it.
 
 | What | Where |
 |---|---|

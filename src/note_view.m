@@ -1488,6 +1488,24 @@ open_file_object(NotesNoteView *v, guint block, gint object)
 }
 
 /*
+ * fetch_file_row — on_document_fetch_images' read for a pasted fragment:
+ * a picture's bytes from the row the fragment names (the source note's,
+ * while it still has it).
+ *
+ * Inputs:
+ *   id   — the row the fragment names
+ *   data — the view (unretained)
+ *
+ * Output: a new GBytes, or NULL when the row is gone.
+ */
+static GBytes *
+fetch_file_row(gint64 id, gpointer data)
+{
+    NotesNoteView *v = (__bridge NotesNoteView *)data;
+    return on_db_note_file_bytes(v.app->db, id);
+}
+
+/*
  * copy_file_row — on_document_remap_files' map for a pasted fragment: a copy,
  * for this note, of the file row the fragment names.
  *
@@ -1524,10 +1542,13 @@ paste(NotesNoteView *v)
         OnDocument *frag = on_document_from_bnbf(
             (const guint8 *)frag_data.bytes, frag_data.length, NULL);
         if (frag) {
-            /* Its files are rows of the note it came from: this note gets
-             * rows of its own.  A row that is gone (the source note let it
-             * go) cannot come; the files copied beside the fragment can. */
+            /* Its files and pictures are rows of the note it came from:
+             * this note gets rows of its own (a picture's bytes come along
+             * in memory and are stored by the next save).  A row that is
+             * gone (the source note let it go) cannot come; the files
+             * copied beside the fragment can. */
             GArray *named = on_document_file_ids(frag, NO);
+            on_document_fetch_images(frag, fetch_file_row, (__bridge void *)v);
             on_document_remap_files(frag, copy_file_row, (__bridge void *)v);
             GArray *kept = on_document_file_ids(frag, NO);
             BOOL lost = kept->len < named->len;

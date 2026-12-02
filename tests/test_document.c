@@ -34,12 +34,15 @@ blob_text(Blob *b, guint32 flags, const gchar *s)
 
 /* A stand-in "PNG": the loader never decodes, so any bytes do.             */
 static const guint8 PNG_A[] = { 0x89, 'P', 'N', 'G', 1, 2, 3 };
-static const guint8 PNG_B[] = { 0x89, 'P', 'N', 'G', 9, 8 };
+
+/* The rows two stored images live in: a blob names the row, not the bytes. */
+#define ROW_A 41
+#define ROW_B 42
 
 static void
-blob_image(Blob *b, guint32 width, const guint8 *png, gsize n)
+blob_image(Blob *b, gint64 row, guint32 width)
 {
-    on_bnbf_write_image(&b->w, width, png, n);
+    on_bnbf_write_image(&b->w, row, width);
 }
 
 static void
@@ -451,7 +454,7 @@ test_image_block(void)
     Blob b;
     blob_begin(&b);
     blob_text(&b, 0, "a\n");
-    blob_image(&b, 320, PNG_A, sizeof PNG_A);
+    blob_image(&b, ROW_A, 320);
     blob_text(&b, 0, "\nb");
     GBytes *blob = blob_end(&b);
 
@@ -460,17 +463,23 @@ test_image_block(void)
     OnBlock *img = on_document_block(d, 1);
     g_assert_cmpint(img->kind, ==, ON_BLOCK_IMAGE);
     g_assert_cmpuint(img->display_width, ==, 320);
-    g_assert_cmpuint(g_bytes_get_size(img->png), ==, sizeof PNG_A);
+    g_assert_cmpint(img->file_id, ==, ROW_A);
+    g_assert_null(img->png);         /* the row's, fetched by the host      */
     g_assert_cmpint(on_document_image_count(d), ==, 1);
+    g_assert_null(on_document_image_nth(d, 0, NULL));
+    GArray *ids = on_document_file_ids(d, FALSE);
+    g_assert_cmpuint(ids->len, ==, 1);
+    g_assert_cmpint(g_array_index(ids, gint64, 0), ==, ROW_A);
+    g_array_unref(ids);
     assert_roundtrip(d, blob);
     on_document_free(d);
     g_bytes_unref(blob);
 
     /* Two images on consecutive lines, and one as the very last thing.     */
     blob_begin(&b);
-    blob_image(&b, 0, PNG_A, sizeof PNG_A);
+    blob_image(&b, ROW_A, 0);
     blob_text(&b, 0, "\n");
-    blob_image(&b, 0, PNG_B, sizeof PNG_B);
+    blob_image(&b, ROW_B, 0);
     blob = blob_end(&b);
     d = load_clean(blob);
     g_assert_cmpuint(on_document_n_blocks(d), ==, 2);
@@ -595,9 +604,9 @@ test_image_inline(void)
     Blob b;
     blob_begin(&b);
     blob_text(&b, ON_FMT_BOLD, "ab");
-    blob_image(&b, 0, PNG_A, sizeof PNG_A);
+    blob_image(&b, ROW_A, 0);
     blob_text(&b, ON_FMT_BOLD, "cd");
-    blob_image(&b, 100, PNG_B, sizeof PNG_B);
+    blob_image(&b, ROW_B, 100);
     blob_text(&b, 0, "\nnext");
     GBytes *blob = blob_end(&b);
 
@@ -616,9 +625,9 @@ test_image_inline(void)
     g_assert_cmpuint(g_array_index(t->objects, OnInlineObject, 1).offset, ==, 7);
     g_assert_cmpuint(t->runs->len, ==, 1);    /* U+FFFC took the bold      */
     g_assert_cmpint(on_document_image_count(d), ==, 2);
+    g_assert_cmpint(g_array_index(t->objects, OnInlineObject, 1).file_id, ==, ROW_B);
     guint32 w;
-    g_assert_cmpuint(g_bytes_get_size(on_document_image_nth(d, 1, &w)), ==,
-                     sizeof PNG_B);
+    g_assert_null(on_document_image_nth(d, 1, &w));   /* not fetched yet  */
     g_assert_cmpuint(w, ==, 100);
     g_assert_null(on_document_image_nth(d, 2, NULL));
     assert_roundtrip(d, blob);
@@ -631,7 +640,7 @@ test_image_inline(void)
 
     /* An image FIRST on a line that then gets text: inline at offset 0.    */
     blob_begin(&b);
-    blob_image(&b, 0, PNG_A, sizeof PNG_A);
+    blob_image(&b, ROW_A, 0);
     blob_text(&b, 0, "tail");
     blob = blob_end(&b);
     data = g_bytes_get_data(blob, &n);
@@ -941,11 +950,11 @@ test_block_copy(void)
     Blob b;
     blob_begin(&b);
     blob_text(&b, ON_FMT_BOLD, "x");
-    blob_image(&b, 0, PNG_A, sizeof PNG_A);
+    blob_image(&b, ROW_A, 0);
     blob_text(&b, 0, "\n");
     blob_table(&b, FALSE, 1, 2, cells);
     blob_text(&b, 0, "\n");
-    blob_image(&b, 7, PNG_B, sizeof PNG_B);
+    blob_image(&b, ROW_B, 7);
     GBytes *blob = blob_end(&b);
     gsize n;
     const guint8 *data = g_bytes_get_data(blob, &n);
@@ -966,7 +975,7 @@ test_block_copy(void)
     OnBlock *img = on_block_copy(on_document_block(d, 2));
     g_assert_cmpint(img->kind, ==, ON_BLOCK_IMAGE);
     g_assert_cmpuint(img->display_width, ==, 7);
-    g_assert_true(g_bytes_equal(img->png, on_document_block(d, 2)->png));
+    g_assert_cmpint(img->file_id, ==, ROW_B);
     on_block_free(img);
 
     on_document_free(d);
@@ -1176,7 +1185,7 @@ test_ops_blocks(void)
     assert_roundtrip(d, blob);
 
     /* Insert and remove blocks; the last one cannot go.                    */
-    GBytes *png = g_bytes_new_static(PNG_B, sizeof PNG_B);
+    GBytes *png = g_bytes_new_static(PNG_A, sizeof PNG_A);
     g_assert_true(on_document_insert_block(d, 1, on_block_new_image(png, 3)));
     g_assert_cmpint(on_document_block(d, 1)->kind, ==, ON_BLOCK_IMAGE);
     g_assert_cmpint(on_document_image_count(d), ==, 1);
@@ -1360,13 +1369,13 @@ test_ops_fuzz(void)
     blob_text(&b, ON_FMT_H1, "Title\n");
     blob_text(&b, 0, "some ");
     blob_text(&b, ON_FMT_BOLD, "bold");
-    blob_image(&b, 0, PNG_A, sizeof PNG_A);
+    blob_image(&b, ROW_A, 0);
     blob_text(&b, 0, " text\n");
     blob_check(&b, FALSE);
     blob_text(&b, ON_FMT_LIST_CHECK, " task\n");
     blob_table(&b, TRUE, 1, 2, cells);
     blob_text(&b, 0, "\n");
-    blob_image(&b, 50, PNG_B, sizeof PNG_B);
+    blob_image(&b, ROW_B, 50);
     blob_text(&b, 0, "\n");
     blob_action(&b, 3);
     blob_text(&b, 0, "! do it");
@@ -1550,7 +1559,7 @@ test_title(void)
     /* An image line first: a line with no text on it — the fallback.      */
     Blob b;
     blob_begin(&b);
-    blob_image(&b, 0, PNG_A, sizeof PNG_A);
+    blob_image(&b, ROW_A, 0);
     blob_text(&b, 0, "\n");
     blob_text(&b, ON_FMT_LIST_BULLET, "\xe2\x80\xa2 item");
     GBytes *blob = blob_end(&b);
@@ -1873,9 +1882,10 @@ test_action_uid_dup_and_gate(void)
     assert_valid(d);
     on_document_free(d);
 
-    /* Same bytes under an older header: the reader refuses the blob.      */
+    /* Same bytes under a header older than the reader accepts (it reads
+     * the current version and the one before it): the blob is refused.   */
     guint8 *old = g_memdup2(data, n);
-    old[4] = ON_BNBF_VERSION - 1;
+    old[4] = ON_BNBF_VERSION_INLINE_IMAGES - 1;
     d = on_document_from_bnbf(old, n, &rep);
     g_assert_cmpstr(rep.error, ==, "unsupported BNBF version");
     on_document_free(d);
@@ -2048,7 +2058,7 @@ test_ranges(void)
     blob_text(&b, 0, "one ");
     blob_text(&b, ON_FMT_BOLD, "two");
     blob_text(&b, 0, "\n");
-    blob_image(&b, 0, PNG_A, sizeof PNG_A);
+    blob_image(&b, ROW_A, 0);
     blob_text(&b, 0, "\n");
     blob_table(&b, FALSE, 1, 2, cells);
     blob_text(&b, 0, "\nlast");

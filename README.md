@@ -69,7 +69,14 @@ menu-bar app that also checks the database's integrity and keeps its
 rotating backups. Install and start it first; with no database to open,
 Notes says so and quits — it never falls back to another location. The
 file must be on a local disk and outside iCloud Drive, Dropbox or any
-other synced folder.
+other synced folder. Pictures and attached files are rows of that same
+file, each named by the note that owns it, so a note's text stays small
+whatever it shows.
+
+**Notes from before this build** kept their pictures inside the note's
+own content. The first launch of this build moves them once: each
+picture goes into a row of its own and the note's modified time is kept.
+A build older than this one cannot read a note once it is moved.
 
 **Calendar access** is asked for once, the first time you turn on
 Settings → Apple Calendar. It is off until you do, and the day planner is the

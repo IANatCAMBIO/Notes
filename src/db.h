@@ -290,14 +290,17 @@ gboolean on_db_note_load(OnDatabase *db, gint64 id, guint8 **out,
                          gsize *out_len);
 
 /* ---------------------------------------------------------------------------
- * ATTACHED FILES — the note_file table (../shared_data, schema 203).
+ * ATTACHED FILES AND IMAGES — the note_file table (../shared_data, schema
+ * 203).
  *
- * A file's bytes live in a note_file row owned by ONE note; the note's
- * content holds only the row's id and the file's name (a FILE record).
- * Rows go when the note does (ON DELETE CASCADE: Delete, Empty Trash) and
- * when a save of the note stops naming them (on_db_note_files_keep).  The
- * bytes are streamed between the file system and the row in 1 MB pieces
- * (SQLite's incremental blob I/O), never held whole in memory.
+ * A file's bytes, and a picture's PNG, live in a note_file row owned by
+ * ONE note; the note's content holds only the row's id (and a file's name):
+ * a FILE record, an IMAGE record.  Rows go when the note does (ON DELETE
+ * CASCADE: Delete, Empty Trash) and when a save of the note stops naming
+ * them (on_db_note_files_keep).  A file's bytes are streamed between the
+ * file system and the row in 1 MB pieces (SQLite's incremental blob I/O),
+ * never held whole in memory; a picture's are in memory anyway (the
+ * document carries them) and move whole.
  * ------------------------------------------------------------------------- */
 
 /* The biggest file a note takes, in bytes: under SQLite's own limit on one
@@ -312,6 +315,21 @@ gboolean on_db_note_load(OnDatabase *db, gint64 id, guint8 **out,
  * big or not regular, or the row could not be written (nothing is kept).    */
 gint64 on_db_note_file_add(OnDatabase *db, gint64 note_id, const gchar *path,
                            const gchar *name);
+
+/* The name every picture's row carries (a picture has no name of its own). */
+#define ON_IMAGE_FILE_NAME "image.png"
+
+/* on_db_note_file_add_bytes() — store `n` bytes held in memory (a picture's
+ * PNG) in a new note_file row of a note, named `name`.
+ * Returns the new row's id, or 0 when the row could not be written.         */
+gint64 on_db_note_file_add_bytes(OnDatabase *db, gint64 note_id,
+                                 const gchar *name, const guint8 *bytes,
+                                 gsize n);
+
+/* on_db_note_file_bytes() — row `id`'s bytes, whole (a picture's PNG for
+ * the document).  Returns a new GBytes (g_bytes_unref it), or NULL when the
+ * row does not exist or could not be read.                                  */
+GBytes *on_db_note_file_bytes(OnDatabase *db, gint64 id);
 
 /* on_db_note_file_copy() — a new row for `note_id` with the bytes and name
  * of row `id` (a copy made inside the database, whatever the size).
@@ -333,6 +351,12 @@ gboolean on_db_note_files_keep(OnDatabase *db, gint64 note_id,
 /* on_db_note_ids_with_files() — the ids of the notes that own at least one
  * file row.  Returns a GArray of gint64 (g_array_unref it).                 */
 GArray *on_db_note_ids_with_files(OnDatabase *db);
+
+/* on_db_notes_before_version() — the ids of the notes whose content is a
+ * blob of a BNBF version below `version` (below 256) — trashed ones too;
+ * a note with no content has no version and is not listed.  Returns a
+ * GArray of gint64 (g_array_unref it).                                      */
+GArray *on_db_notes_before_version(OnDatabase *db, guint32 version);
 
 /* Fetch metadata for a single note. Returns an OnNoteMeta* to free with
  * on_db_note_meta_free(), or NULL if not found.                             */

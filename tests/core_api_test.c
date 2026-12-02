@@ -19,6 +19,7 @@
 
 #include "check.h"
 
+#include <string.h>
 #include <unistd.h>
 
 #include "action_edit.h"
@@ -1089,8 +1090,8 @@ test_images(OnDatabase *db)
     gsize   len  = 0;
     on_db_note_load(db, note, &blob, &len);
     check(on_note_count_images(blob, len) == 2, "images: counted in the blob");
-    GBytes *first  = on_note_image_nth_png(blob, len, 0);
-    GBytes *second = on_note_image_nth_png(blob, len, 1);
+    GBytes *first  = on_note_image_nth_png(db, blob, len, 0);
+    GBytes *second = on_note_image_nth_png(db, blob, len, 1);
     check(first != NULL && g_bytes_equal(first, folder_png) &&
           second != NULL && g_bytes_equal(second, file_bytes),
           "images: fetched by ordinal in document order, byte for byte as stored");
@@ -1098,7 +1099,7 @@ test_images(OnDatabase *db)
     gsize n = 0;
     const uint8_t *bytes = g_bytes_get_data(second, &n);
     check(on_image_probe_size(bytes, n, &w, &h) && w > 0 && h > 0, "images: sized from the header");
-    check(on_note_image_nth_png(blob, len, 2) == NULL, "images: no third image");
+    check(on_note_image_nth_png(db, blob, len, 2) == NULL, "images: no third image");
     g_bytes_unref(first);
     g_bytes_unref(second);
     g_free(blob);
@@ -1169,7 +1170,7 @@ test_export(OnApp *app, const char *data_dir, gint64 pictures)
     guint8 *blob = NULL;
     gsize   len  = 0, n_file = 0;
     on_db_note_load(app->db, pictures, &blob, &len);
-    GBytes *stored = on_note_image_nth_png(blob, len, 1);
+    GBytes *stored = on_note_image_nth_png(app->db, blob, len, 1);
     path = g_build_filename(md_dir, "Trip photos-img2.png", NULL);
     gchar *file = read_file(path, &n_file);
     gsize  n_stored = 0;
@@ -1378,6 +1379,98 @@ block_is(OnDocument *doc, guint i, OnBlockKind kind, const char *text)
 }
 
 /*
+ * put_u32 — append a little-endian u32 (a version 8 blob written by hand).
+ *
+ * Inputs:
+ *   out — the blob
+ *   v   — the value
+ *
+ * Output: none.
+ */
+static void
+put_u32(GByteArray *out, guint32 v)
+{
+    guint8 b[4] = { (guint8)v, (guint8)(v >> 8), (guint8)(v >> 16), (guint8)(v >> 24) };
+    g_byte_array_append(out, b, 4);
+}
+
+/*
+ * test_image_rows — a picture's bytes live in a note_file row the blob
+ * names: stored by the save, read back by the load, freed with the line,
+ * and a note stored with its pictures inline (version 8) is moved once.
+ *
+ * Inputs:
+ *   db       — the database
+ *   pictures — test_images' note: an inline and a block image
+ *
+ * Output: none (failures are counted).
+ */
+static void
+test_image_rows(OnDatabase *db, gint64 pictures)
+{
+    check(count_files(db, pictures) == 2, "image rows: one row per picture, stored by the save");
+    OnDocument *doc = on_note_document_load(db, pictures);
+    guint last = on_document_n_blocks(doc) - 1;
+    GBytes *png = on_document_image_nth(doc, 1, NULL);
+    GBytes *row = on_db_note_file_bytes(db, on_document_block(doc, last)->file_id);
+    check(png != NULL && row != NULL && on_document_block(doc, last)->kind == ON_BLOCK_IMAGE &&
+          g_bytes_equal(png, row),
+          "image rows: the load reads each picture's bytes from its row");
+    if (row != NULL)
+        g_bytes_unref(row);
+    check(on_document_remove_block(doc, last), "image rows: the image line is deleted");
+    on_document_clear_undo(doc);
+    check(on_note_document_save(db, pictures, doc, TRUE, NULL) && count_files(db, pictures) == 1,
+          "image rows: with the history gone, the next save deletes the picture's row");
+    on_document_free(doc);
+
+    /* A note as a build before version 9 stored it: its picture inline.   */
+    static const guint8 pixels[] = { 0x89, 'P', 'N', 'G', 7, 7, 7 };
+    GByteArray *v8 = g_byte_array_new();
+    g_byte_array_append(v8, (const guint8 *)"BNBF", 4);
+    put_u32(v8, ON_BNBF_VERSION_INLINE_IMAGES);
+    g_byte_array_append(v8, (const guint8 *)"\x01", 1);     /* TEXT: the tag line */
+    put_u32(v8, ON_FMT_TAGLINE);
+    put_u32(v8, 1);
+    g_byte_array_append(v8, (const guint8 *)"\n", 1);
+    g_byte_array_append(v8, (const guint8 *)"\x01", 1);     /* TEXT: the title    */
+    put_u32(v8, 0);
+    put_u32(v8, 12);
+    g_byte_array_append(v8, (const guint8 *)"Old picture\n", 12);
+    g_byte_array_append(v8, (const guint8 *)"\x02", 1);     /* IMAGE, inline      */
+    put_u32(v8, 240);
+    put_u32(v8, sizeof pixels);
+    g_byte_array_append(v8, pixels, sizeof pixels);
+    g_byte_array_append(v8, (const guint8 *)"\x00", 1);     /* END                */
+    gint64 old = on_note_new_from_text(db, NULL, "Old picture");
+    check(on_db_note_save(db, old, "Old picture", v8->data, v8->len, "\nOld picture\n") &&
+          on_db_note_set_updated_at(db, old, 1790000000), "move: a version 8 note is stored");
+    g_byte_array_free(v8, TRUE);
+    check(on_note_images_to_files(db) == 1 && on_note_images_to_files(db) == 0,
+          "move: the one note before version 9 is moved, once");
+    guint8 *blob = NULL;
+    gsize   len  = 0;
+    on_db_note_load(db, old, &blob, &len);
+    GBytes *moved = blob != NULL ? on_note_image_nth_png(db, blob, len, 0) : NULL;
+    check(blob != NULL && blob[4] == ON_BNBF_VERSION && count_files(db, old) == 1 &&
+          moved != NULL && g_bytes_get_size(moved) == sizeof pixels &&
+          memcmp(g_bytes_get_data(moved, NULL), pixels, sizeof pixels) == 0,
+          "move: the blob is version 9 and names a row holding the picture's bytes");
+    OnNoteMeta *meta = on_db_note_get(db, old);
+    check(meta != NULL && meta->updated_at == 1790000000, "move: the note's modified time is kept");
+    on_db_note_meta_free(meta);
+    doc = on_note_document_load(db, old);
+    guint32 width = 0;
+    check(doc != NULL && on_document_image_count(doc) == 1 &&
+          g_bytes_equal(on_document_image_nth(doc, 0, &width), moved) && width == 240,
+          "move: the moved note loads with its picture and display width");
+    on_document_free(doc);
+    if (moved != NULL)
+        g_bytes_unref(moved);
+    g_free(blob);
+}
+
+/*
  * test_calendar — the day planner's reads (on_db_calendar_day: the
  * scheduled tasks and Tasks' session events) and the note taken for an
  * occurrence of an event (on_note_for_event): made once, with the event's
@@ -1497,6 +1590,7 @@ main(void)
     gint64 pictures = test_images(app.db);
     test_export(&app, data_dir, pictures);
     test_files(app.db, data_dir);
+    test_image_rows(app.db, pictures);
     test_calendar(app.db);
     on_app_shutdown(&app);
     return check_result();

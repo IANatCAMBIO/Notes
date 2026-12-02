@@ -39,6 +39,25 @@
 > pieces); a pasted fragment's files are copied inside the database
 > (`on_db_note_file_copy`), so no two notes ever share a row.
 
+> **Pictures in rows (2026-11-30, BNBF version 9).**  A picture's PNG
+> bytes leave the blob and live in a `note_file` row of the note, like an
+> attached file's: the IMAGE record becomes `[i64 id][u32 display_width]`
+> and names the row (`OnBlock.file_id`, `OnInlineObject.file_id`).  The
+> model still carries the bytes in memory (`png`, verbatim, never
+> re-encoded), but knows nothing of the database: `on_note_document_load`
+> reads each picture's row through `on_document_fetch_images`, and
+> `on_note_document_save` stores every picture not stored yet
+> (`file_id` 0: pasted, dropped, or a version 8 note being moved) through
+> `on_document_store_images` before it writes the blob, so a stored blob
+> never names row 0.  The keep-and-sweep rule above now covers pictures
+> too (`on_document_file_ids` lists them).  A pasted fragment forgets its
+> pictures' rows (`on_document_remap_files`): their bytes come along in
+> memory and the receiving note stores them anew, so no two notes share a
+> row.  A version 8 blob still carries its pictures inline; the reader
+> accepts it, and `on_note_images_to_files` moves every such note once at
+> launch, its modified time kept.  A build before this one refuses a
+> version 9 blob.
+
 Written 2026-09-15 on the `gtk4` branch, after the day that produced
 D14/D17/D23/D27/D29.  This is a SPEC, not a log: it says what `OnDocument`
 and the drawn view are, so that step 1 below can start from an API rather

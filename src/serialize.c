@@ -37,7 +37,7 @@ on_note_count_images(const guint8 *data, gsize len)
  * on_note_image_nth_png — see serialize.h.
  */
 GBytes *
-on_note_image_nth_png(const guint8 *data, gsize len, gint ord)
+on_note_image_nth_png(OnDatabase *db, const guint8 *data, gsize len, gint ord)
 {
     OnBnbfReader r;                  /* the shared record walker            */
     if (data == NULL || ord < 0 || !on_bnbf_open(&r, data, len))
@@ -45,16 +45,62 @@ on_note_image_nth_png(const guint8 *data, gsize len, gint ord)
 
     gint n = 0;                      /* images seen so far                  */
     OnBnbfRecord rec;                /* the record being walked past        */
-    GBytes *out = NULL;              /* the one payload we copy out         */
+    GBytes *out = NULL;              /* the one picture we take             */
     while (on_bnbf_next(&r, &rec)) {
         if (rec.type == ON_REC_TABLE) {
             on_table_free(rec.table);
         } else if (rec.type == ON_REC_IMAGE && n++ == ord) {
-            out = g_bytes_new(rec.png, rec.n_png);
+            out = rec.png != NULL ? g_bytes_new(rec.png, rec.n_png)
+                                  : on_db_note_file_bytes(db, rec.file_id);
             break;
         }
     }
     return out;
+}
+
+/*
+ * fetch_image_row — on_document_fetch_images' read: a picture's bytes
+ * from its note_file row.
+ *
+ * Inputs:
+ *   id   — the row
+ *   data — the OnDatabase
+ *
+ * Output: a new GBytes, or NULL when the row is gone.
+ */
+static GBytes *
+fetch_image_row(gint64 id, gpointer data)
+{
+    return on_db_note_file_bytes(data, id);
+}
+
+/*
+ * StoreImages — what store_image_row is handed: the database and the note
+ * whose rows the pictures become.
+ */
+typedef struct {
+    OnDatabase *db;
+    gint64      note_id;
+} StoreImages;
+
+/*
+ * store_image_row — on_document_store_images' write: a picture's bytes
+ * into a new note_file row of the note being saved.
+ *
+ * Inputs:
+ *   png  — the picture's bytes
+ *   data — the StoreImages
+ *
+ * Output: the new row's id, or 0 when it could not be written.
+ */
+static gint64
+store_image_row(GBytes *png, gpointer data)
+{
+    const StoreImages *si = data;
+    gsize n;
+    const guint8 *bytes = g_bytes_get_data(png, &n);
+    return on_db_note_file_add_bytes(si->db, si->note_id, ON_IMAGE_FILE_NAME,
+                                     bytes, n);
 }
 
 /*
@@ -113,6 +159,13 @@ on_note_document_load(OnDatabase *db, gint64 id)
     if (rep.error != NULL) {
         /* A partial document saved back would truncate the note.          */
         g_warning("note %" G_GINT64_FORMAT " cannot be read: %s", id, rep.error);
+        on_document_free(doc);
+        return NULL;
+    }
+    if (!on_document_fetch_images(doc, fetch_image_row, db)) {
+        /* A document saved back without the picture would drop it.        */
+        g_warning("note %" G_GINT64_FORMAT " cannot be read: an image's row "
+                  "is missing", id);
         on_document_free(doc);
         return NULL;
     }
@@ -222,7 +275,11 @@ on_note_document_save_holding(OnDatabase *db, gint64 id, OnDocument *doc,
     g_hash_table_destroy(seen);
     g_array_unref(blocks);
 
-    /* 2. The note itself.                                                 */
+    /* 2. The pictures not stored yet, then the note itself.               */
+    if (ok) {
+        StoreImages si = { db, id };
+        ok = on_document_store_images(doc, store_image_row, &si);
+    }
     if (ok) {
         gsize blob_len;              /* serialized content size             */
         guint8 *blob  = on_document_to_bnbf(doc, &blob_len);
@@ -272,9 +329,13 @@ on_note_files_sweep(OnDatabase *db, gint64 note_id)
         OnBnbfRecord rec;
         gboolean readable = blob == NULL;    /* no content: names nothing   */
         if (blob != NULL && on_bnbf_open(&r, blob, len)) {
-            while (on_bnbf_next(&r, &rec))
-                if (rec.type == ON_REC_FILE)
+            while (on_bnbf_next(&r, &rec)) {
+                if (rec.type == ON_REC_TABLE)
+                    on_table_free(rec.table);
+                else if ((rec.type == ON_REC_FILE || rec.type == ON_REC_IMAGE) &&
+                         rec.file_id > 0)
                     g_array_append_val(keep, rec.file_id);
+            }
             readable = r.error == NULL && r.saw_end;
         }
         g_free(blob);
@@ -288,6 +349,36 @@ on_note_files_sweep(OnDatabase *db, gint64 note_id)
     }
     g_array_unref(notes);
     return all;
+}
+
+/*
+ * on_note_images_to_files — see serialize.h.
+ */
+gint
+on_note_images_to_files(OnDatabase *db)
+{
+    GArray *notes = on_db_notes_before_version(db, ON_BNBF_VERSION);
+    gint    done  = 0;               /* notes moved                         */
+    for (guint i = 0; i < notes->len; i++) {
+        gint64      note_id = g_array_index(notes, gint64, i);
+        OnNoteStamp stamp;           /* updated_at before the rewrite       */
+        gboolean    own;             /* this note's transaction?            */
+        if (!on_db_txn_begin(db, &own))
+            continue;
+        OnDocument *doc = NULL;      /* the note, its pictures in memory    */
+        gboolean ok = on_db_note_stamp(db, note_id, &stamp) &&
+                      (doc = on_note_document_load(db, note_id)) != NULL &&
+                      on_note_document_save(db, note_id, doc, TRUE, NULL) &&
+                      on_db_note_set_updated_at(db, note_id, stamp.updated_at);
+        if (!ok)
+            g_warning("images: note %" G_GINT64_FORMAT " could not be moved "
+                      "into the database's file rows", note_id);
+        if (on_db_txn_end(db, own, ok) && ok)
+            done++;
+        on_note_document_release(db, doc);
+    }
+    g_array_unref(notes);
+    return done;
 }
 
 /*

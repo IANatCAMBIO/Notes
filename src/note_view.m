@@ -445,6 +445,14 @@ repaint(NotesNoteView *v)
  * stays: it follows the window), and repaint what changed.  Nothing is
  * laid out before the view has a width (sync_width).
  *
+ * The rows between the old height and the new are marked for display
+ * too.  AppKit draws a document view over the scroll view's whole clip
+ * area — below the view's frame when the note is shorter than the window
+ * — and keeps what it drew there until that area is marked again, while
+ * repaint's band is cut to the new bounds: without this, a note made
+ * shorter (a deletion, an outside edit, a reload) kept showing its old
+ * lines below its end until something else drew over them.
+ *
  * Inputs:
  *   v — the view
  */
@@ -452,9 +460,14 @@ static void
 fit_height(NotesNoteView *v)
 {
     if (v.frame.size.width <= 0) return;
-    NSSize sz = v.frame.size;
+    NSSize sz    = v.frame.size;
+    double old_h = sz.height;
     sz.height = MAX(on_doc_layout_height(v.layout), 1.0);
     [v setFrameSize:sz];
+    if (sz.height != old_h) {
+        [v setNeedsDisplayInRect:NSMakeRect(0, MIN(old_h, sz.height), sz.width,
+                                            fabs(sz.height - old_h))];
+    }
     repaint(v);
 }
 
@@ -2513,7 +2526,10 @@ resignFirstResponder
 }
 
 /*
- * setFrameSize: — a new width re-wraps the text, changing height.
+ * setFrameSize: — a new width re-wraps the text, changing height: the
+ * view is fitted to the new layout (fit_height, whose own setFrameSize:
+ * keeps the width and so comes straight back here) and, every block
+ * having re-wrapped, all of it repainted.
  *
  * Inputs:
  *   size — proposed size
@@ -2525,13 +2541,7 @@ setFrameSize:(NSSize)size
 {
     BOOL changed = size.width != self.frame.size.width;
     [super setFrameSize:size];
-    if (changed && _layout && sync_width(self)) {
-        double h = on_doc_layout_height(_layout);
-        NSSize s = size;
-        s.height = MAX(h, 1.0);
-        [super setFrameSize:s];
-        repaint(self);               /* every block re-wrapped: all of it */
-    }
+    if (changed && _layout && sync_width(self)) fit_height(self);
 }
 
 /* ── Tracking areas (mouse cursor) ─────────────────────────────────────── */

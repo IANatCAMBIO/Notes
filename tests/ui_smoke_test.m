@@ -61,6 +61,7 @@
 #include <time.h>
 #include <mach/mach.h>
 #include <objc/message.h>
+#include <objc/runtime.h>
 #include <mach/mach_vm.h>
 #include <malloc/malloc.h>
 
@@ -687,6 +688,77 @@ status_text_centred(NSTextField *label)
     CGFloat baseline = NSMaxY(frame) - label.firstBaselineOffsetFromTop;
     CGFloat caps_mid = baseline + label.font.capHeight / 2.0;
     return label.font.pointSize == shared_look_status_font && top > 0 && fabs(caps_mid - top / 2.0) <= 0.5;
+}
+
+/* The union of the rectangles the note view was asked to draw since
+ * drawn_reset (test_shrink_repaint): drawRect: is observed, not replaced. */
+static NSRect drawn_union;
+static IMP    drawn_original;
+
+static void
+drawn_draw_rect(id self, SEL cmd, NSRect dirty)
+{
+    drawn_union = NSUnionRect(drawn_union, dirty);
+    ((void (*)(id, SEL, NSRect))drawn_original)(self, cmd, dirty);
+}
+
+/*
+ * test_shrink_repaint — a note made shorter from outside (the pull of
+ * an outside change, an agent's rewrite) repaints the rows it no longer
+ * covers.  AppKit draws the document view over the scroll view's whole
+ * clip area, below the view's frame too, and keeps what it drew there
+ * until that area is marked for display: a repaint cut to the new
+ * bounds left the deleted lines on the screen when the window had been
+ * scrolled down and jumped back to the top (seen: a note that still
+ * showed its text after its text was deleted).
+ */
+static void
+test_shrink_repaint(void)
+{
+    NSMutableString *text = [NSMutableString stringWithString:@"Shrinking note\n"];
+    for (int i = 0; i < 60; i++) [text appendFormat:@"Body line %d of the note before it shrinks.\n", i];
+    gint64 note_id = new_note(text.UTF8String);
+    @autoreleasepool {
+        on_editor_window_open(&app, note_id, NotesEditorRevealNone, 0, nil);
+        pump(0.4);
+        NSWindow      *window = editor_window_titled(@"Shrinking note");
+        NSScrollView  *scroll = (NSScrollView *)find_view(window.contentView, NSScrollView.class, Nil);
+        NotesNoteView *view   = scroll.documentView;
+        [window makeFirstResponder:view];
+        /* A trackpad Mac's scroller: it takes no width, so its coming and
+         * going changes no width and re-wraps nothing — the shrink alone
+         * must repaint.  (A legacy scroller leaving widens the view, and
+         * that re-wrap repaints everything, hiding the fault.)             */
+        scroll.scrollerStyle = NSScrollerStyleOverlay;
+        pump(0.2);
+        double old_height = view.frame.size.height;
+        double clip       = scroll.contentView.bounds.size.height;
+        check(old_height > clip, "the note is taller than its window before the shrink");
+        on_note_view_end_reveal(view);          /* read to the end, as after a long paste */
+        pump(0.3);
+        check(NSMinY(view.visibleRect) > 0, "and is scrolled down to its end");
+
+        Method draw = class_getInstanceMethod(NotesNoteView.class, @selector(drawRect:));
+        drawn_original = method_getImplementation(draw);
+        drawn_union    = NSZeroRect;
+        method_setImplementation(draw, (IMP)drawn_draw_rect);
+
+        OnDocument *doc  = on_note_view_begin_external_edit(view);
+        guint       last = on_document_n_blocks(doc) - 1;
+        OnPos       from = { 3, -1, 0 };
+        OnPos       to   = { last, -1, on_document_block(doc, last)->text->text->len };
+        on_document_delete_range(doc, from, to, NULL);
+        on_note_view_end_external_edit(view);
+        pump(0.4);
+        method_setImplementation(draw, drawn_original);
+
+        double new_height = view.frame.size.height;
+        check(new_height < clip, "the shrunken note is shorter than its window");
+        check(NSMinY(drawn_union) <= new_height && NSMaxY(drawn_union) >= MIN(old_height, clip),
+              "the rows the note no longer covers were drawn again, down to the window's bottom");
+        [window close];
+    }
+    pump(0.2);
 }
 
 /*
@@ -4208,6 +4280,7 @@ main(void)
         test_outside_changes();
         test_open_note_sync();
         test_editor_commands();
+        test_shrink_repaint();
         test_previous_meeting();
         test_inline_image();
         test_file_attachment();
